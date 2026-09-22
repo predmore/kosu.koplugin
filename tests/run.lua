@@ -213,6 +213,45 @@ same(sticky.last_page_read, 1, "touch stores the open page")
 check(Progress.is_dirty(sticky), "a page turn is dirty")
 Progress.mark_synced(sticky)
 check(not Progress.is_dirty(sticky), "synced record is clean")
+local saved_page = {
+    chapter_id = 10,
+    manga_id = 1,
+    last_page_read = 2,
+    page_count = 3,
+    is_read = true,
+    updated_at = 1790049694,
+    synced_at = nil,
+}
+local close_index = Progress.retain_saved_page(saved_page, 0)
+same(close_index, 2, "close does not replace a saved page with 0")
+local closed = Progress.touch(saved_page, {
+    chapter_id = 10,
+    manga_id = 1,
+}, close_index, 3, 1790049733)
+same(closed.last_page_read, 2, "close does not write page 0 over the saved page")
+local sync_action, sync_payload = Progress.reconcile(closed, {
+    id = 10,
+    lastPageRead = 0,
+    lastReadAt = 1,
+    isRead = true,
+    pageCount = 3,
+}, 1)
+same(sync_action, "push", "sync still uploads the saved chapter")
+same(sync_payload.last_page_read, 2, "sync does not upload page 0 over a newer local page")
+Progress.apply_sync(sync_payload, { last_page_read = 0, is_read = true })
+same(sync_payload.last_page_read, 2, "sync does not write page 0 back over the saved page")
+check(not Progress.is_dirty(sync_payload), "the kept page is what gets marked synced")
+same(Progress.retain_saved_page(nil, 0), 0, "a chapter opened at the first page stays on page 0")
+local chapter_11 = Progress.touch(nil, {
+    chapter_id = 11,
+    manga_id = 1,
+}, 0, 2, 1790049826)
+same(chapter_11.last_page_read, 0, "page 0 is stored when nothing newer is saved")
+local turned_back = Progress.touch(saved_page, {
+    chapter_id = 10,
+    manga_id = 1,
+}, 0, 3, 60)
+same(turned_back.last_page_read, 0, "a page turn to the first page is stored")
 local index, is_read = Progress.from_koreader_page(10, 10)
 same(index, 9, "koreader pages are 1-based")
 check(is_read, "last koreader page marks the chapter read")
@@ -843,6 +882,9 @@ same(resume_local.index, 6, "newer local page wins over the server chapter")
 same(Library.session_index(6, { last_page_read = 0, page_count = 20 }, 20), 6, "explicit continue page is kept")
 same(Library.session_index(nil, { last_page_read = 6, page_count = 20 }, 20), 6, "merged progress supplies the page")
 same(Library.session_index(nil, nil, 20), 0, "unknown progress starts at the first page")
+same(Library.session_index(0, { last_page_read = 2, page_count = 3 }, 3), 2, "opening at page 0 keeps a saved later page")
+same(Library.session_index(0, nil, 2), 0, "a new chapter still opens at page 0")
+same(Library.session_index(0, { last_page_read = 0, page_count = 2 }, 2), 0, "a saved first page still opens at page 0")
 same(Library.chapter_badge(
     { is_read = false, last_page_read = 1, last_read_at = 3 },
     nil
