@@ -168,6 +168,15 @@ local remote_only = Progress.merge(nil, {
 }, 4)
 same(remote_only.last_page_read, 2, "server page is used when nothing is local")
 same(remote_only.synced_at, 100, "server record starts clean")
+local unknown_pages = Progress.from_server({
+    id = 9,
+    lastPageRead = 4,
+    lastReadAt = 10,
+    isRead = false,
+    pageCount = -1,
+}, 4)
+same(unknown_pages.page_count, -1, "unknown pageCount stays unknown")
+same(unknown_pages.last_page_read, 4, "unknown pageCount keeps the page")
 local dirty = {
     chapter_id = 9,
     manga_id = 4,
@@ -504,6 +513,11 @@ local transport, calls = scripted(function(req)
             },
         }), {}
     end
+    if query:find("KosuChapterCount", 1, true) then
+        return 200, Json.encode({
+            data = { chapter = { id = body.variables.id, pageCount = 2 } },
+        }), {}
+    end
     if query:find("KosuUpdateProgress", 1, true) then
         check(body.variables.ids[1] == 9, "progress id")
         check(body.variables.isRead == false, "progress sends false")
@@ -561,6 +575,195 @@ for i = 1, #calls do
     end
 end
 check(saw_cookie, "later requests send the session cookie")
+
+local function count_queries(log, name)
+    local count = 0
+    for i = 1, #log do
+        local body = log[i].body and Json.decode(log[i].body)
+        local query = body and body.query or ""
+        if query:find(name, 1, true) then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+local unknown_calls = {}
+local unknown_client = Client.new({
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "none",
+}, function(req)
+    unknown_calls[#unknown_calls + 1] = req
+    local body = gql(req)
+    local query = body.query or ""
+    if query:find("KosuChapters", 1, true) then
+        return 200, Json.encode({
+            data = {
+                manga = { id = 4, title = "One" },
+                chapters = {
+                    nodes = {
+                        { id = 9, mangaId = 4, name = "Mid", sourceOrder = 1, pageCount = -1, lastPageRead = 0, isRead = false },
+                    },
+                },
+            },
+        }), {}
+    end
+    if query:find("KosuChapterCount", 1, true) then
+        return 200, Json.encode({
+            data = { chapter = { id = 9, pageCount = -1 } },
+        }), {}
+    end
+    if query:find("KosuFetchPages", 1, true) then
+        return 200, Json.encode({
+            data = {
+                fetchChapterPages = {
+                    pages = { "/api/v1/manga/4/chapter/9/page/0" },
+                    chapter = { id = 9, mangaId = 4, pageCount = 8, lastPageRead = 0, isRead = false },
+                },
+            },
+        }), {}
+    end
+    if query:find("KosuUpdateProgress", 1, true) then
+        check(body.variables.lastPageRead == 4, "progress keeps the page when the count was unknown")
+        return 200, Json.encode({
+            data = {
+                updateChapters = {
+                    chapters = { { id = 9, lastPageRead = 4, lastReadAt = 20, isRead = false, pageCount = 8 } },
+                },
+            },
+        }), {}
+    end
+    return 500, "", {}
+end, { now = function() return 1 end })
+local listed = unknown_client:chapters(4)
+same(listed.chapters[1].page_count, -1, "chapter list keeps an unknown pageCount")
+local fetched_first = unknown_client:push_progress({
+    chapter_id = 9,
+    last_page_read = 4,
+    is_read = false,
+    page_count = -1,
+})
+same(fetched_first.last_page_read, 4, "push after fetching pages keeps the page")
+same(fetched_first.page_count, 8, "push reports the fetched pageCount")
+local push_order = {}
+for i = 1, #unknown_calls do
+    local body = unknown_calls[i].body and Json.decode(unknown_calls[i].body)
+    local query = body and body.query or ""
+    if query:find("KosuChapterCount", 1, true) then
+        push_order[#push_order + 1] = "count"
+    elseif query:find("KosuFetchPages", 1, true) then
+        push_order[#push_order + 1] = "fetch"
+    elseif query:find("KosuUpdateProgress", 1, true) then
+        push_order[#push_order + 1] = "update"
+    end
+end
+deep_same(push_order, { "count", "fetch", "update" }, "unknown pageCount is fetched before updateChapters")
+
+local known_calls = {}
+local known_client = Client.new({
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "none",
+}, function(req)
+    known_calls[#known_calls + 1] = req
+    local query = (gql(req).query) or ""
+    if query:find("KosuChapterCount", 1, true) then
+        return 200, Json.encode({
+            data = { chapter = { id = 9, pageCount = 8 } },
+        }), {}
+    end
+    if query:find("KosuUpdateProgress", 1, true) then
+        return 200, Json.encode({
+            data = {
+                updateChapters = {
+                    chapters = { { id = 9, lastPageRead = 4, lastReadAt = 20, isRead = false, pageCount = -1 } },
+                },
+            },
+        }), {}
+    end
+    return 500, "", {}
+end, { now = function() return 1 end })
+local echoed = known_client:push_progress({
+    chapter_id = 9,
+    last_page_read = 4,
+    is_read = false,
+})
+same(echoed.page_count, -1, "a negative pageCount from updateChapters stays unknown")
+same(count_queries(known_calls, "KosuFetchPages"), 0, "a known pageCount skips fetchChapterPages")
+
+local stale_access = b64url('{"alg":"none"}') .. "." .. b64url('{"exp":9000}') .. ".sig"
+local download_order = {}
+local download_server = {
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "ui_login",
+    access_token = "stale",
+    refresh_token = "refresh-1",
+    access_expires_at = 1000,
+}
+local download_client = Client.new(download_server, function(req)
+    local query = (gql(req).query) or ""
+    if query:find("KosuRefresh", 1, true) then
+        download_order[#download_order + 1] = "refresh"
+        check(req.headers.Authorization == nil, "download refresh omits the stale bearer")
+        return 200, Json.encode({ data = { refreshToken = { accessToken = stale_access } } }), {}
+    end
+    return 500, "", {}
+end, { now = function() return 1000 end })
+local download_headers
+local downloaded = download_client:download(
+    "http://192.168.1.20:4567/api/v1/manga/4/thumbnail",
+    function(headers)
+        download_order[#download_order + 1] = "download"
+        download_headers = headers
+        return true, { ["content-type"] = "image/jpeg" }
+    end
+)
+check(downloaded, "download runs after the token refresh")
+same(download_headers.Authorization, "Bearer " .. stale_access, "download uses the refreshed bearer")
+deep_same(download_order, { "refresh", "download" }, "ui_login is refreshed before a download")
+
+local simple_download_calls = 0
+local simple_login_calls = 0
+local simple_download_server = {
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "simple_login",
+    username = "reader",
+    password = "secret",
+    cookie = "JSESSIONID=dead",
+}
+local simple_download_client = Client.new(simple_download_server, function(req)
+    if req.url:find("login.html", 1, true) then
+        simple_login_calls = simple_login_calls + 1
+        return 303, "", { ["Set-Cookie"] = "JSESSIONID=live; Path=/; HttpOnly" }
+    end
+    local query = (gql(req).query) or ""
+    if query:find("KosuAbout", 1, true) then
+        if req.headers.Cookie == "JSESSIONID=dead" then
+            return 401, "", {}
+        end
+        return 200, Json.encode({
+            data = { aboutServer = { name = "Suwayomi", version = "2.2", revision = "abc" } },
+        }), {}
+    end
+    return 500, "", {}
+end, { now = function() return 1000 end })
+local relogged = simple_download_client:about()
+same(relogged.version, "2.2", "a dead simple_login session is retried once")
+same(simple_login_calls, 1, "simple_login retries a dead session one time")
+same(simple_download_server.cookie, "JSESSIONID=live", "the retried session cookie is stored")
+simple_download_server.cookie = "JSESSIONID=dead"
+local page_ok = simple_download_client:download(
+    "http://192.168.1.20:4567/api/v1/manga/4/chapter/9/page/0",
+    function(headers)
+        simple_download_calls = simple_download_calls + 1
+        if headers.Cookie == "JSESSIONID=dead" then
+            return nil, "http", "401"
+        end
+        return true, {}
+    end
+)
+check(page_ok, "a page download succeeds after simple_login")
+same(simple_download_calls, 2, "the page download is retried once")
+same(simple_login_calls, 2, "the dead download session logs in once more")
 
 -- Shelf sort, unread filter, covers, continue page, offline open, pre-cache.
 local shelf_mangas = {
@@ -644,6 +847,18 @@ same(Library.chapter_badge(
     { is_read = false, last_page_read = 1, last_read_at = 3 },
     nil
 ), "started", "a started chapter is marked")
+same(Library.chapter_badge(
+    { is_read = false, last_page_read = 0, last_read_at = 9, page_count = 20 },
+    nil
+), "started", "page 0 counts as started")
+same(Library.chapter_badge(
+    { is_read = false, last_page_read = 5, last_read_at = 1, page_count = 20 },
+    { is_read = false, last_page_read = 0, updated_at = 9, page_count = 20 }
+), "started", "a local open of page 0 counts as started")
+check(Library.chapter_badge(
+    { is_read = false, last_page_read = 0, last_read_at = 0, page_count = 20 },
+    nil
+) == nil, "a chapter that was never opened is not started")
 local server_resume = Library.server_continue({
     {
         id = 4,

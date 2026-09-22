@@ -1065,6 +1065,16 @@ function App:_pick_category()
     UIManager:show(self._category_dialog)
 end
 
+function App:_authorized_download(client, url, dest)
+    return client:download(url, function(headers)
+        return Http.download({
+            url = url,
+            headers = headers,
+            dest = dest,
+        })
+    end)
+end
+
 function App:_cache_cover(client, manga)
     local server = Settings.active(self.settings)
     if not server or not manga or not manga.id then
@@ -1085,12 +1095,7 @@ function App:_cache_cover(client, manga)
     local parent = Paths.parent(base)
     self.storage:ensure_dir(parent)
     local part = base .. ".part"
-    local headers = Images.headers_for(server.base_url, url, Auth.request_headers(server))
-    local ok, response_headers, err = Http.download({
-        url = url,
-        headers = headers,
-        dest = part,
-    })
+    local ok, response_headers, err = self:_authorized_download(client, url, part)
     if not ok then
         return nil, err or response_headers
     end
@@ -1351,13 +1356,9 @@ function App:_ensure_page(server, dir, manifest, index)
     if not self:_is_online() then
         return nil, Dialogs.text("missing_page")
     end
-    local headers = Images.headers_for(server.base_url, entry.url, Auth.request_headers(server))
+    local client = self:_client_for(server)
     local part = Paths.page_base(dir, index) .. ".part"
-    local ok, response_headers, err = Http.download({
-        url = entry.url,
-        headers = headers,
-        dest = part,
-    })
+    local ok, response_headers, err = self:_authorized_download(client, entry.url, part)
     if not ok then
         return nil, Dialogs.text(response_headers or "network", err)
     end
