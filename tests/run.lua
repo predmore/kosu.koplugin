@@ -383,6 +383,47 @@ same(metrics.columns, 3, "metrics use the width's column count")
 same(metrics.cell_w, 256, "cover cells share the row")
 same(metrics.image_h, 304, "cover art shrinks so two rows fit")
 same(metrics.row_h, 334, "a cover row includes the title")
+-- Sage and Forma portrait are 1440px wide, so five columns. 1444px is the
+-- cover area under the title bar, toolbar, and page footer.
+local loose = Library.grid_metrics(1440, 1444, {
+    pad = 24,
+    gap = 20,
+    title_h = 87,
+    header_h = 82,
+})
+local loose_pages = Library.pack_pages({
+    loose.header_h, loose.row_h, loose.row_h, loose.row_h,
+}, 1444)
+same(loose.columns, 5, "a 1440-wide screen uses five columns")
+same(loose.image_h, 393, "a title slot past the 90% cutoff keeps the full portrait cover")
+same(#loose_pages, 2, "a double-height title leaves the third cover row for the next page")
+local snug = Library.grid_metrics(1440, 1444, {
+    pad = 24,
+    gap = 20,
+    vgap = 10,
+    title_h = 49,
+    header_h = 82,
+})
+local snug_pages = Library.pack_pages({
+    snug.header_h, snug.row_h, snug.row_h, snug.row_h,
+}, 1444)
+same(#snug_pages, 1, "a caption-sized title fits a header and three cover rows")
+same(#snug_pages[1], 4, "the third cover row stays on the first page")
+same(snug.image_h, 393, "the third row keeps the full portrait cover")
+same(snug.cell_w, 262, "a tighter row gap does not widen the columns")
+local shrunk = Library.grid_metrics(1440, 1400, {
+    pad = 24,
+    gap = 20,
+    vgap = 20,
+    title_h = 49,
+    header_h = 82,
+})
+local shrunk_pages = Library.pack_pages({
+    shrunk.header_h, shrunk.row_h, shrunk.row_h, shrunk.row_h,
+}, 1400)
+same(shrunk.image_h, 370, "a cover within 90% of portrait height shrinks to fit three rows")
+same(#shrunk_pages, 1, "the shrunk third row still packs onto the page")
+same(shrunk.header_h + (shrunk.row_h * 3), 1399, "three shrunk rows stay inside the cover area")
 local pages = Library.pack_pages({ 10, 10, 10 }, 25)
 same(#pages, 2, "rows flow onto the next page")
 same(#pages[1], 2, "a page keeps the rows that fit")

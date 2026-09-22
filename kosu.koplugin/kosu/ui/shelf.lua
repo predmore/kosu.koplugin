@@ -186,6 +186,27 @@ local function scaled(n)
     return n
 end
 
+-- CoverTile draws one caption line. A taller slot is empty space between rows.
+local function text_line_height(nominal, bold)
+    local ok, height = pcall(function()
+        local widget = TextWidget:new{
+            text = "Ag",
+            face = Font:getFace("cfont", nominal),
+            bold = bold and true or false,
+            padding = 0,
+        }
+        local measured = widget:getSize().h
+        if widget.free then
+            widget:free()
+        end
+        return measured
+    end)
+    if ok and type(height) == "number" and height >= 1 then
+        return height
+    end
+    return scaled(nominal)
+end
+
 local ShelfHeader = InputContainer:extend{
     menu = nil,
     entry = nil,
@@ -538,11 +559,13 @@ function ShelfMenu:_grid_metrics()
     if text_h > scaled(48) then
         text_h = scaled(48)
     end
+    local caption = math.max(12, (self.font_size or 22) - 4)
     return Library.grid_metrics(width, available, {
         columns = self.grid_columns,
         pad = scaled(10),
         gap = scaled(8),
-        title_h = scaled(36),
+        vgap = scaled(4),
+        title_h = text_line_height(caption, false),
         header_h = scaled(34),
         text_h = text_h,
     })

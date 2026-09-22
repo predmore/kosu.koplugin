@@ -371,8 +371,9 @@ function Library.grid_columns(width)
     return 2
 end
 
--- Cover cells stay portrait. When the screen is tall enough, the image is
--- capped so one category header and two cover rows fit in `available`.
+-- Cover cells stay portrait. The art shrinks only when it has to: first so a
+-- header and three rows still fit, and only when that keeps at least 90% of
+-- the portrait height. A screen that cannot do that keeps two rows instead.
 function Library.grid_metrics(width, available, opts)
     opts = opts or {}
     local columns = tonumber(opts.columns) or Library.grid_columns(width)
@@ -381,6 +382,13 @@ function Library.grid_metrics(width, available, opts)
     end
     local pad = tonumber(opts.pad) or 8
     local gap = tonumber(opts.gap) or 8
+    local vgap = tonumber(opts.vgap)
+    if vgap == nil then
+        vgap = gap
+    end
+    if vgap < 0 then
+        vgap = 0
+    end
     local title_h = tonumber(opts.title_h) or 36
     local header_h = tonumber(opts.header_h) or 32
     local text_h = tonumber(opts.text_h) or 46
@@ -411,21 +419,35 @@ function Library.grid_metrics(width, available, opts)
         image_h = 1
     end
     if available > 0 then
-        local budget = available - header_h
-        local max_image = math.floor(budget / 2 - title_h - gap)
-        if max_image >= 48 and image_h > max_image then
-            image_h = max_image
+        local function image_limit(rows)
+            local budget = available - header_h
+            if budget < 1 then
+                return 0
+            end
+            return math.floor(budget / rows - title_h - vgap)
+        end
+        local three = image_limit(3)
+        local two = image_limit(2)
+        local nearly = math.floor(image_h * 90 / 100)
+        if nearly < 48 then
+            nearly = 48
+        end
+        if three < image_h and three >= nearly then
+            image_h = three
+        elseif three < nearly and two >= 48 and image_h > two then
+            image_h = two
         end
     end
     return {
         columns = columns,
         cell_w = cell_w,
         image_h = image_h,
-        row_h = image_h + title_h + gap,
+        row_h = image_h + title_h + vgap,
         header_h = header_h,
         text_h = text_h,
         pad = pad,
         gap = gap,
+        vgap = vgap,
         title_h = title_h,
     }
 end
