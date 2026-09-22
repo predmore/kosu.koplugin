@@ -16,6 +16,70 @@ Settings.AUTH_MODES = {
     simple_login = true,
 }
 
+-- Row order on the login list. Tap cycles to the next mode.
+local AUTH_MODE_ORDER = { "none", "basic_auth", "ui_login", "simple_login" }
+
+function Settings.cycle_auth_mode(mode)
+    for i = 1, #AUTH_MODE_ORDER do
+        if AUTH_MODE_ORDER[i] == mode then
+            return AUTH_MODE_ORDER[(i % #AUTH_MODE_ORDER) + 1]
+        end
+    end
+    return AUTH_MODE_ORDER[1]
+end
+
+function Settings.login_needs_credentials(mode)
+    return mode == "basic_auth" or mode == "ui_login" or mode == "simple_login"
+end
+
+local function blank(value)
+    return (tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")) == ""
+end
+
+-- Fields for the login list: server URL, auth mode, and credentials.
+-- `none` does not require a username or password. The other modes do.
+-- A password is kept as typed, including surrounding spaces.
+function Settings.validate_login(fields)
+    if type(fields) ~= "table" then
+        return nil, "bad_server"
+    end
+    local base, err = Url.normalize_base(fields.base_url)
+    if not base then
+        return nil, err
+    end
+    local mode = fields.auth_mode or "none"
+    if not Settings.AUTH_MODES[mode] then
+        return nil, "bad_auth_mode"
+    end
+    local username = Url.trim(fields.username)
+    local password = fields.password
+    if type(password) ~= "string" then
+        password = ""
+    end
+    if Settings.login_needs_credentials(mode) then
+        if username == "" then
+            return nil, "missing_username"
+        end
+        if blank(password) then
+            return nil, "missing_password"
+        end
+    else
+        username = ""
+        password = ""
+    end
+    local name = Url.trim(fields.name)
+    if name == "" then
+        name = Url.host_label(base)
+    end
+    return {
+        name = name,
+        base_url = base,
+        auth_mode = mode,
+        username = username,
+        password = password,
+    }
+end
+
 local LIBRARY_SORTS = {
     title = true,
     title_desc = true,

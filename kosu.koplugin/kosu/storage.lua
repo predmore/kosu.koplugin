@@ -3,12 +3,14 @@ KOReader settings and on-disk cache.
 
 Settings and progress live in the settings directory so clearing downloads
 does not drop reading position. Page and cover bytes live under
-`<data>/cache/kosu`.
+`<data>/cache/kosu`. The data directory is KOReader's own when that path
+exists and is writable. Otherwise the next writable directory is used.
 ]]
 
 local DataStorage = require("datastorage")
 local LuaSettings = require("luasettings")
 local lfs = require("libs/libkoreader-lfs")
+local Paths = require("kosu.paths")
 local Persist = require("kosu.persist")
 local Progress = require("kosu.progress")
 local Settings = require("kosu.settings")
@@ -58,7 +60,19 @@ end
 
 function Storage.open()
     local settings_dir = DataStorage:getSettingsDir()
-    local cache_root = DataStorage:getFullDataDir() .. "/cache/kosu"
+    local data_dir = DataStorage:getFullDataDir()
+    local candidates = Paths.cache_data_dirs(data_dir, {
+        HOME = os.getenv("HOME"),
+        TMPDIR = os.getenv("TMPDIR"),
+    })
+    local cache_root = Paths.choose_cache_root(candidates, Paths.directory_writable)
+    if not cache_root then
+        local root = type(data_dir) == "string" and data_dir:gsub("/+$", "") or ""
+        if root == "" then
+            root = "."
+        end
+        cache_root = root .. "/cache/kosu"
+    end
     local storage = setmetatable({
         settings_path = settings_dir .. "/kosu.lua",
         progress_path = settings_dir .. "/kosu_progress.lua",

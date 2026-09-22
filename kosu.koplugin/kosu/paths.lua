@@ -146,4 +146,63 @@ function Paths.basename(path)
     return path:match("([^/]+)$")
 end
 
+-- Parent directories for `cache/kosu`, preferred first. `preferred` is
+-- KOReader's data directory when the plugin is on a device. HOME is next.
+-- A blank TMPDIR means `/tmp`.
+function Paths.cache_data_dirs(preferred, env)
+    env = type(env) == "table" and env or {}
+    local tmp = env.TMPDIR
+    if type(tmp) ~= "string" or tmp == "" then
+        tmp = "/tmp"
+    end
+    local ordered = { preferred, env.HOME, tmp }
+    local candidates = {}
+    local seen = {}
+    for i = 1, #ordered do
+        local dir = ordered[i]
+        if type(dir) == "string" then
+            dir = dir:gsub("/+$", "")
+            if dir ~= "" and not seen[dir] then
+                seen[dir] = true
+                candidates[#candidates + 1] = dir
+            end
+        end
+    end
+    return candidates
+end
+
+-- True when `path` is an existing directory we can create a file in.
+-- A missing path is not usable; the caller falls through to the next one.
+function Paths.directory_writable(path)
+    if type(path) ~= "string" or path == "" then
+        return false
+    end
+    local probe = path:gsub("/+$", "") .. "/.kosu-write-test"
+    local file = io.open(probe, "wb")
+    if not file then
+        return false
+    end
+    file:close()
+    os.remove(probe)
+    return true
+end
+
+-- First writable directory wins. The cache root is `<dir>/cache/kosu`,
+-- so covers and pages stay in the existing layout inside that directory.
+function Paths.choose_cache_root(candidates, writable)
+    if type(candidates) ~= "table" or type(writable) ~= "function" then
+        return nil, "no_cache_dir"
+    end
+    for i = 1, #candidates do
+        local dir = candidates[i]
+        if type(dir) == "string" then
+            dir = dir:gsub("/+$", "")
+            if dir ~= "" and writable(dir) then
+                return dir .. "/cache/kosu"
+            end
+        end
+    end
+    return nil, "no_cache_dir"
+end
+
 return Paths

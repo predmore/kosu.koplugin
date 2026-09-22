@@ -104,6 +104,20 @@ function App:_replace_menu(menu, title, items)
 end
 
 function App:add_menu(menu_items)
+    if not Settings.active(self.settings) then
+        menu_items.kosu = {
+            text = _("Kosu"),
+            sorting_hint = "search",
+            callback = function()
+                if Settings.active(self.settings) then
+                    self:open_library()
+                else
+                    self:open_login({ after = "library" })
+                end
+            end,
+        }
+        return
+    end
     menu_items.kosu = {
         text = _("Kosu"),
         sorting_hint = "search",
@@ -195,13 +209,15 @@ function App:_confirm_clear_downloads()
 end
 
 function App:open_servers()
+    if #self.settings.servers == 0 then
+        self:open_login()
+        return
+    end
     local items = {
         {
             text = _("Add server"),
             callback = function()
-                self:_pick_auth_mode(function(mode)
-                    self:_edit_server(nil, mode)
-                end)
+                self:open_login()
             end,
         },
     }
@@ -219,51 +235,49 @@ function App:open_servers()
     self._servers_menu = self:_menu(_("Servers"), items)
 end
 
-function App:_pick_auth_mode(callback)
-    local ButtonDialog = require("ui/widget/buttondialog")
-    local UIManager = require("ui/uimanager")
-    local dialog
-    local function choose(mode)
-        UIManager:close(dialog)
-        callback(mode)
+function App:_auth_label(mode)
+    if mode == "basic_auth" then
+        return _("Basic auth")
+    elseif mode == "ui_login" then
+        return _("UI login")
+    elseif mode == "simple_login" then
+        return _("Simple login")
     end
-    dialog = ButtonDialog:new{
-        title = _("How does this server log in?"),
-        buttons = {
-            {{ text = _("No login"), callback = function() choose("none") end }},
-            {{ text = _("Basic auth"), callback = function() choose("basic_auth") end }},
-            {{ text = _("UI login (JWT)"), callback = function() choose("ui_login") end }},
-            {{ text = _("Simple login"), callback = function() choose("simple_login") end }},
-            {{ text = _("Cancel"), callback = function() UIManager:close(dialog) end }},
-        },
-    }
-    UIManager:show(dialog)
+    return _("No login")
 end
 
-function App:_edit_server(existing, auth_mode)
-    local MultiInputDialog = require("ui/widget/multiinputdialog")
+function App:open_login(opts)
+    opts = opts or {}
+    local existing = opts.server
+    if self._login and self._login.menu and not existing then
+        return
+    end
+    local menu = self._login and self._login.menu
+    local has_password = false
+    if existing and type(existing.password) == "string" and existing.password ~= "" then
+        has_password = true
+    end
+    self._login = {
+        base_url = existing and existing.base_url or "http://",
+        auth_mode = existing and existing.auth_mode or "none",
+        username = existing and existing.username or "",
+        password = "",
+        server_id = existing and existing.id or nil,
+        has_password = has_password,
+        after = opts.after,
+        menu = menu,
+    }
+    self:_render_login()
+end
+
+function App:_login_field(title, value, is_password, on_done)
+    local InputDialog = require("ui/widget/inputdialog")
     local UIManager = require("ui/uimanager")
     local dialog
-    dialog = MultiInputDialog:new{
-        title = existing and _("Edit server") or _("Add server"),
-        fields = {
-            {
-                text = existing and existing.name or "",
-                hint = _("Name"),
-            },
-            {
-                text = existing and existing.base_url or "http://",
-                hint = _("Server URL"),
-            },
-            {
-                text = existing and existing.username or "",
-                hint = _("Username"),
-            },
-            {
-                hint = _("Password"),
-                text_type = "password",
-            },
-        },
+    dialog = InputDialog:new{
+        title = title,
+        input = value or "",
+        text_type = is_password and "password" or nil,
         buttons = {
             {
                 {
@@ -274,37 +288,11 @@ function App:_edit_server(existing, auth_mode)
                     end,
                 },
                 {
-                    text = _("Save"),
+                    text = _("OK"),
                     callback = function()
-                        local name, base_url, username, password = unpack(dialog:getFields())
-                        local fields = {
-                            name = name,
-                            base_url = base_url,
-                            auth_mode = auth_mode or (existing and existing.auth_mode),
-                            username = username,
-                        }
-                        if password ~= "" then
-                            fields.password = password
-                        elseif not existing then
-                            fields.password = ""
-                        end
-                        local server, err
-                        if existing then
-                            server, err = Settings.update_server(self.settings, existing.id, fields)
-                        else
-                            server, err = Settings.add_server(self.settings, fields)
-                        end
-                        if not server then
-                            Dialogs.error(err)
-                            return
-                        end
-                        self.storage:save_settings(self.settings)
+                        local entered = dialog:getInputText() or ""
                         UIManager:close(dialog)
-                        if self._servers_menu then
-                            UIManager:close(self._servers_menu)
-                            self._servers_menu = nil
-                        end
-                        self:open_servers()
+                        on_done(entered)
                     end,
                 },
             },
@@ -312,6 +300,155 @@ function App:_edit_server(existing, auth_mode)
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
+end
+
+function App:_render_login()
+    local draft = self._login
+    if not draft then
+        return
+    end
+    local items = {
+        {
+            text = _("Server URL"),
+            mandatory = draft.base_url ~= "" and draft.base_url or _("Not set"),
+            callback = function()
+                self:_login_field(_("Server URL"), draft.base_url, false, function(value)
+                    draft.base_url = value
+                    self:_render_login()
+                end)
+            end,
+        },
+        {
+            text = _("Login"),
+            mandatory = self:_auth_label(draft.auth_mode),
+            callback = function()
+                draft.auth_mode = Settings.cycle_auth_mode(draft.auth_mode)
+                self:_render_login()
+            end,
+        },
+    }
+    if Settings.login_needs_credentials(draft.auth_mode) then
+        items[#items + 1] = {
+            text = _("Username"),
+            mandatory = draft.username ~= "" and draft.username or _("Not set"),
+            callback = function()
+                self:_login_field(_("Username"), draft.username, false, function(value)
+                    draft.username = value
+                    self:_render_login()
+                end)
+            end,
+        }
+        local password_label = _("Not set")
+        if draft.password ~= "" then
+            password_label = _("Set")
+        elseif draft.has_password then
+            password_label = _("Saved")
+        end
+        items[#items + 1] = {
+            text = _("Password"),
+            mandatory = password_label,
+            callback = function()
+                self:_login_field(_("Password"), "", true, function(value)
+                    draft.password = value
+                    self:_render_login()
+                end)
+            end,
+        }
+    end
+    items[#items + 1] = {
+        text = _("Connect"),
+        callback = function()
+            self:_connect_login()
+        end,
+    }
+    local title = _("Log in")
+    if draft.menu and draft.menu.switchItemTable then
+        draft.menu = self:_replace_menu(draft.menu, title, items)
+    else
+        draft.menu = self:_menu(title, items)
+    end
+    self._login.menu = draft.menu
+end
+
+function App:_connect_login()
+    local draft = self._login
+    if not draft then
+        return
+    end
+    local password = draft.password
+    if password == "" and draft.has_password and draft.server_id then
+        local existing = Settings.find(self.settings, draft.server_id)
+        if existing then
+            password = existing.password or ""
+        end
+    end
+    local clean, err = Settings.validate_login({
+        base_url = draft.base_url,
+        auth_mode = draft.auth_mode,
+        username = draft.username,
+        password = password,
+    })
+    if not clean then
+        Dialogs.error(err)
+        return
+    end
+    local function run()
+        if not self:_online(run) then
+            return
+        end
+        local server, save_err
+        if draft.server_id then
+            local existing = Settings.find(self.settings, draft.server_id)
+            if existing and existing.name and existing.name ~= "" then
+                clean.name = existing.name
+            end
+            server, save_err = Settings.update_server(self.settings, draft.server_id, clean)
+        else
+            server, save_err = Settings.add_server(self.settings, clean)
+        end
+        if not server then
+            Dialogs.error(save_err)
+            return
+        end
+        Settings.activate(self.settings, server.id)
+        self.storage:save_settings(self.settings)
+        local about, connect_err, detail = Dialogs.busy(_("Connecting…"), function()
+            return self:_client_for(server):connect()
+        end)
+        if not about then
+            if not draft.server_id then
+                Settings.delete_server(self.settings, server.id)
+                self.storage:save_settings(self.settings)
+            end
+            Dialogs.error(connect_err, detail)
+            return
+        end
+        local after = draft.after
+        local UIManager = require("ui/uimanager")
+        if draft.menu then
+            UIManager:close(draft.menu)
+        end
+        self._login = nil
+        if self._servers_menu then
+            UIManager:close(self._servers_menu)
+            self._servers_menu = nil
+        end
+        Dialogs.message(Dialogs.template(
+            _("Connected to %1 %2."),
+            about.name or server.name,
+            about.version or ""
+        ))
+        if after == "library" then
+            self:open_library()
+        elseif after == "continue" then
+            self:continue_reading()
+        elseif after == "sync" then
+            self:sync_progress()
+        else
+            self:open_servers()
+        end
+    end
+    run()
 end
 
 function App:_server_actions(server)
@@ -337,17 +474,10 @@ function App:_server_actions(server)
                 end,
             }},
             {{
-                text = _("Test connection"),
-                callback = function()
-                    close()
-                    self:_test_server(server)
-                end,
-            }},
-            {{
                 text = _("Edit"),
                 callback = function()
                     close()
-                    self:_edit_server(server, server.auth_mode)
+                    self:open_login({ server = server })
                 end,
             }},
             {{
@@ -371,27 +501,6 @@ function App:_server_actions(server)
         },
     }
     UIManager:show(dialog)
-end
-
-function App:_test_server(server)
-    local function run()
-        if not self:_online(run) then
-            return
-        end
-        local about, err, detail = Dialogs.busy(_("Connecting…"), function()
-            return self:_client_for(server):connect()
-        end)
-        if not about then
-            Dialogs.error(err, detail)
-            return
-        end
-        Dialogs.message(Dialogs.template(
-            _("Connected to %1 %2."),
-            about.name or server.name,
-            about.version or ""
-        ))
-    end
-    run()
 end
 
 function App:_cached_library(server_id)
@@ -558,7 +667,7 @@ function App:open_library()
     self._library = nil
     local server = Settings.active(self.settings)
     if not server then
-        Dialogs.error("no_server")
+        self:open_login({ after = "library" })
         return
     end
     local cached = self:_cached_library(server.id)
@@ -1781,7 +1890,7 @@ end
 function App:continue_reading()
     local server = Settings.active(self.settings)
     if not server then
-        Dialogs.error("no_server")
+        self:open_login({ after = "continue" })
         return
     end
     if self:_is_online() then
@@ -1799,13 +1908,17 @@ function App:continue_reading()
 end
 
 function App:sync_progress()
+    if not Settings.active(self.settings) then
+        self:open_login({ after = "sync" })
+        return
+    end
     local function run()
         if not self:_online(run) then
             return
         end
         local server = Settings.active(self.settings)
         if not server then
-            Dialogs.error("no_server")
+            self:open_login({ after = "sync" })
             return
         end
         local list = Progress.dirty_list(Progress.chapters(self.progress, server.id))
