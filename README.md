@@ -2,27 +2,65 @@
 
 Kosu is a [KOReader](https://github.com/koreader/koreader) plugin that reads manga from a [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) server. It logs in, browses the library, streams chapter pages, keeps those images on the device, and writes reading progress back to the server.
 
-This repository is the plugin scaffold: the KOReader package layout, the Suwayomi client, the on-disk cache, and the menu and reader flow. It is meant to be copied into KOReader and extended there.
+This repository is the plugin scaffold: the KOReader package layout, the Suwayomi client, the on-disk cache, and the menu and reader flow. Copy the inner `kosu.koplugin/` directory into KOReader, or install a release through Storefront or the App Store.
 
 ## Install
 
-KOReader only loads a directory whose name ends in `.koplugin` and that contains `main.lua`. The directory name is the plugin id (`kosu.koplugin` becomes `kosu`).
+KOReader only loads a directory whose name ends in `.koplugin` and that contains `main.lua` and `_meta.lua`. The directory name is the plugin id (`kosu.koplugin` becomes `kosu`).
 
-Copy or symlink the plugin into KOReader's user plugin directory, `DataStorage:getDataDir() .. "/plugins/"`:
+That directory is the inner `kosu.koplugin/` folder. The git root is the README, tests, and packaging, not the plugin. Cloning or copying this repository into KOReader's plugins folder does not load Kosu, because `main.lua` is one level down.
+
+### Release zip
+
+Download `kosu.koplugin.zip` from the latest [GitHub release](https://github.com/predmore/kosu.koplugin/releases). The archive contains one folder, `kosu.koplugin/`. Copy that folder into KOReader's user plugin directory, `DataStorage:getDataDir() .. "/plugins/"`, then restart KOReader.
+
+On desktop Linux that directory is usually `~/.config/koreader/plugins/`. On a Kindle, `DataStorage:getDataDir()` is often `/mnt/us/koreader`, so the plugins directory is `/mnt/us/koreader/plugins/`.
+
+### Git checkout
+
+Link the inner folder, not the repository root:
 
 ```sh
-ln -s /path/to/kosu/kosu.koplugin "${KOREADER_DATA_DIR:-$HOME/.config/koreader}/plugins/kosu.koplugin"
+./install.sh
 ```
 
-On a Kindle, `DataStorage:getDataDir()` is often `/mnt/us/koreader`, so that directory is `/mnt/us/koreader/plugins/`. Restart KOReader. Kosu shows up under the search menu, next to other library sources. Leave `_meta.lua` without a `name` field; PluginLoader derives the name from the folder and warns if `name` is set.
+`install.sh` links `kosu.koplugin/` into `${KOREADER_PLUGINS_DIR:-${KOREADER_DATA_DIR:-$HOME/.config/koreader}/plugins}`. Pass another plugins directory as the first argument. It will not replace a real directory that is already there. Restart KOReader.
+
+The same link by hand:
+
+```sh
+ln -s /path/to/this/repo/kosu.koplugin "${KOREADER_DATA_DIR:-$HOME/.config/koreader}/plugins/kosu.koplugin"
+```
+
+Kosu shows up under the search menu, next to other library sources. Leave `_meta.lua` without a `name` field; PluginLoader derives the name from the folder and warns if `name` is set. Keep `version` a quoted string, and keep it equal to the string returned by `kosu/version.lua`. Storefront and the App Store read `_meta.lua` as text when they check for updates. They do not execute it, so `version = require(...)` would not count.
 
 `is_doc_only` is false, so the same plugin starts in the file manager and again inside a book. The library is available in both. A book opened from `cache/kosu/native/...` also reports page turns back into Kosu's progress file. That path is reserved for a later handoff into KOReader's own reader.
+
+## Storefront and the App Store
+
+[Storefront](https://github.com/ultimatejimmy/storefront.koplugin) and the [KOReader App Store](https://github.com/omer-faruq/appstore.koplugin) install a plugin by downloading a GitHub archive, finding `_meta.lua`, and copying only that directory. Both the source zipball and `kosu.koplugin.zip` put that file at `kosu.koplugin/_meta.lua`, so the installed folder is `plugins/kosu.koplugin/` and the README, tests, and workflows stay out of it.
+
+The App Store discovers repositories with the GitHub topic `koreader-plugin`. Storefront searches that topic and repository names containing `.koplugin`, then drops any plugin that has no GitHub release from the catalog it ships. The repository has to be public; a private repository is not in either catalog.
+
+Publish with a tag `vX.Y.Z` whose `X.Y.Z` is the quoted `version` in `_meta.lua` (today `v0.1.0`). `.github/workflows/release.yml` builds `kosu.koplugin.zip` and attaches it to the release. Storefront prefers a zip asset whose name contains `koplugin`, so that file is chosen over GitHub's automatic source archive.
+
+Build the same zip locally:
+
+```sh
+./tools/package-plugin.sh
+```
+
+That writes `dist/kosu.koplugin.zip`.
 
 ## Layout
 
 ```
+LICENSE                    GNU AGPL version 3, or any later version
+install.sh                 symlink kosu.koplugin/ into KOReader's plugins
+tools/package-plugin.sh    build dist/kosu.koplugin.zip
 kosu.koplugin/
-  _meta.lua              Plugin Manager title and description
+  LICENSE                  same license, included when the plugin is installed
+  _meta.lua              Plugin Manager title, description, and version
   main.lua               WidgetContainer lifecycle and menu registration
   kosu/
     version.lua
@@ -45,7 +83,7 @@ kosu.koplugin/
       app.lua            Menus, library, chapters, sync
       reader.lua         Streaming pager
       dialogs.lua        Info messages and blocking status
-tests/run.lua            Lua 5.1 checks for the modules above the UI
+tests/run.lua            Lua 5.1 checks, including the install layout
 ```
 
 PluginLoader prepends `kosu.koplugin/?.lua` to `package.path`. Modules are required as `kosu.client`, which loads `kosu/client.lua`. The `kosu.` prefix is deliberate: a file named `util.lua` would shadow KOReader's own `util` while the plugin is loading, because the plugin path is searched first.
@@ -116,3 +154,13 @@ The menu and pager need a device or a KOReader checkout. They are not exercised 
 - Browsing Suwayomi sources and extensions (the library is the shelf).
 - Packing a finished chapter and opening it with `ReaderUI`. The `cache/kosu/native/<server>/<chapter>/` path and the `onPageUpdate` hook are the seam. ReaderUI still cannot show a chapter whose files are arriving mid-read, so the streaming pager stays the reader.
 - WebSocket subscriptions for library updates.
+
+## License
+
+Copyright (C) 2026 Kosu contributors
+
+Kosu is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+The full text is `LICENSE` at the repository root, which is what GitHub uses for the license listing. The same file is `kosu.koplugin/LICENSE`. Storefront and the App Store copy that inner directory, so an installed copy still includes the license.

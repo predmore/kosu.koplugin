@@ -1247,6 +1247,9 @@ check(not library_page.mangas[1].last_read_finished, "in-progress chapter is not
 -- Leaving the reader and leaving Kosu
 dofile("tests/exit.lua")(check, same)
 
+-- Plugin directory layout used by KOReader, Storefront, and the App Store
+dofile("tests/layout.lua")(check, same)
+
 if failures == 0 then
     print("ok")
 else
