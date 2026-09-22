@@ -330,6 +330,98 @@ same(Settings.cycle_library_sort("title"), "title_desc", "sort cycles from title
 same(Settings.cycle_library_sort("last_read"), "title", "sort cycles back to title")
 same(Settings.normalize(nil).library.sort, "title", "new settings remember a default sort")
 
+local open_login = Settings.validate_login({
+    base_url = " HTTP://192.168.1.20:4567/ ",
+    auth_mode = "none",
+})
+same(open_login.base_url, "http://192.168.1.20:4567", "login url is normalized")
+same(open_login.auth_mode, "none", "no-login mode is kept")
+same(open_login.username, "", "no-login mode drops the username")
+same(open_login.password, "", "no-login mode drops the password")
+local ui_login = Settings.validate_login({
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "ui_login",
+    username = " reader ",
+    password = " secret ",
+})
+same(ui_login.username, "reader", "login username is trimmed")
+same(ui_login.password, " secret ", "login password keeps surrounding spaces")
+same(ui_login.name, "192.168.1.20:4567", "login name falls back to the host")
+local _, missing_user = Settings.validate_login({
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "basic_auth",
+    username = " ",
+    password = "secret",
+})
+same(missing_user, "missing_username", "basic auth requires a username")
+local _, missing_pass = Settings.validate_login({
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "simple_login",
+    username = "reader",
+    password = "",
+})
+same(missing_pass, "missing_password", "simple login requires a password")
+local _, bad_mode = Settings.validate_login({
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "oauth",
+    username = "reader",
+    password = "secret",
+})
+same(bad_mode, "bad_auth_mode", "unknown login mode is rejected")
+local _, bad_login_url = Settings.validate_login({
+    base_url = "not a url",
+    auth_mode = "none",
+})
+same(bad_login_url, "invalid_url", "login rejects a bad url")
+check(Settings.login_needs_credentials("none") == false, "no-login mode has no credentials")
+check(Settings.login_needs_credentials("ui_login"), "ui login needs credentials")
+same(Settings.cycle_auth_mode("none"), "basic_auth", "login mode cycles from none")
+same(Settings.cycle_auth_mode("simple_login"), "none", "login mode cycles back to none")
+same(Settings.cycle_auth_mode("nope"), "none", "unknown login mode restarts the cycle")
+
+local function only(dir)
+    return function(path)
+        return path == dir
+    end
+end
+same(
+    Paths.choose_cache_root({ "/mnt/us/koreader", "/home/reader", "/tmp" }, only("/mnt/us/koreader")),
+    "/mnt/us/koreader/cache/kosu",
+    "writable KOReader data dir is the cache parent"
+)
+same(
+    Paths.choose_cache_root({ "/mnt/us/koreader/", "/tmp" }, only("/tmp")),
+    "/tmp/cache/kosu",
+    "missing data dir falls through to the next writable directory"
+)
+check(Paths.choose_cache_root({}, only("/tmp")) == nil, "no cache candidates")
+check(Paths.choose_cache_root({ "/missing" }, function() return false end) == nil, "unwritable candidates are skipped")
+deep_same(Paths.cache_data_dirs("/mnt/us/koreader", {
+    HOME = "/home/reader",
+    TMPDIR = "/var/tmp",
+}), {
+    "/mnt/us/koreader",
+    "/home/reader",
+    "/var/tmp",
+}, "cache candidates prefer the KOReader data dir")
+deep_same(Paths.cache_data_dirs("/mnt/us/koreader/", {
+    HOME = "/mnt/us/koreader",
+    TMPDIR = "",
+}), {
+    "/mnt/us/koreader",
+    "/tmp",
+}, "blank temp dir is /tmp and duplicates are skipped")
+local probe_dir = "/tmp/kosu-cache-probe-" .. tostring(os.time())
+os.execute('mkdir "' .. probe_dir .. '"')
+check(Paths.directory_writable(probe_dir), "an existing directory can be a cache parent")
+check(not Paths.directory_writable(probe_dir .. "/missing"), "a missing directory is not a cache parent")
+same(
+    Paths.choose_cache_root({ probe_dir .. "/missing", probe_dir }, Paths.directory_writable),
+    probe_dir .. "/cache/kosu",
+    "selection keeps cache/kosu inside the writable directory"
+)
+os.execute('rmdir "' .. probe_dir .. '"')
+
 -- Persist
 local dumped = Persist.dump({
     version = 1,
