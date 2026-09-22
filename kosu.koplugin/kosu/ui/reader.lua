@@ -95,7 +95,9 @@ function Reader:init()
     -- A later continue opens this index; waiting for a tap would resume at
     -- the start after the app is left on this page.
     if self._page_shown and self.on_progress and self.session then
-        self.on_progress(self.session.index)
+        -- Opening is not a page turn. App keeps a saved later page
+        -- instead of recording 0 just because this session started there.
+        self.on_progress(self.session.index, true)
     end
     self:_schedule_prefetch()
 end

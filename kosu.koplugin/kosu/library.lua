@@ -137,6 +137,9 @@ end
 
 function Library.session_index(start_index, merged, page_count)
     if start_index ~= nil then
+        if start_index == 0 then
+            start_index = Progress.retain_saved_page(merged, start_index)
+        end
         return Progress.resume_index({
             last_page_read = start_index,
             page_count = page_count,

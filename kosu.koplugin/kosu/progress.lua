@@ -8,6 +8,9 @@ KOReader's own document pages are 1-based; convert only at the native-reader bou
 Conflict rule: the newer timestamp wins. A dirty local record is kept when the
 server clock is not strictly later, so an unpushed page turn is not discarded.
 `is_read` stays true once either side has marked the chapter read.
+
+Close, the first paint, and sync must not replace a saved page with 0.
+A page turn that actually opens page 0 still stores that page.
 ]]
 
 local Progress = {}
@@ -159,6 +162,32 @@ function Progress.mark_synced(record)
     if record then
         record.synced_at = record.updated_at
     end
+    return record
+end
+
+-- Page 0 is real when the reader is on that page. Close and the first paint
+-- pass through here so they cannot upload 0 over a saved later page.
+function Progress.retain_saved_page(previous, index)
+    index = whole(index)
+    if index ~= 0 or type(previous) ~= "table" then
+        return index
+    end
+    local saved = whole(previous.last_page_read)
+    if saved > 0 then
+        return saved
+    end
+    return 0
+end
+
+-- Mark a push complete. An ack of page 0 must not be written over a saved page.
+function Progress.apply_sync(record, ack)
+    if type(record) ~= "table" then
+        return record
+    end
+    if type(ack) == "table" and ack.is_read then
+        record.is_read = true
+    end
+    record.synced_at = record.updated_at
     return record
 end
 

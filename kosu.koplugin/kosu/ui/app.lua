@@ -651,10 +651,7 @@ function App:_push_dirty()
                 self.storage:save_progress(self.progress)
                 return synced, err, detail
             end
-            Progress.mark_synced(record)
-            if ack.is_read then
-                record.is_read = true
-            end
+            Progress.apply_sync(record, ack)
             synced = synced + 1
         end
     end
@@ -1378,12 +1375,15 @@ function App:_ensure_page(server, dir, manifest, index)
     return final
 end
 
-function App:_touch(server, session, index)
+function App:_touch(server, session, index, keep_saved)
     local key = Paths.safe(session.chapter_id)
     if not key then
         return nil
     end
     local chapters = Progress.chapters(self.progress, server.id)
+    if keep_saved then
+        index = Progress.retain_saved_page(chapters[key], index)
+    end
     local record = Progress.touch(chapters[key], {
         chapter_id = session.chapter_id,
         manga_id = session.manga_id,
@@ -1425,10 +1425,7 @@ function App:_push_one(record)
     if not ack then
         return
     end
-    Progress.mark_synced(payload)
-    if ack.is_read then
-        payload.is_read = true
-    end
+    Progress.apply_sync(payload, ack)
     self.storage:save_progress(self.progress)
 end
 
@@ -1464,11 +1461,11 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
         ensure_page = function(index)
             return self:_ensure_page(server, dir, manifest, index)
         end,
-        on_progress = function(index)
-            self:_touch(server, session, index)
+        on_progress = function(index, opening)
+            self:_touch(server, session, index, opening and true or false)
         end,
         on_close = function()
-            local record = self:_touch(server, session, session.index)
+            local record = self:_touch(server, session, session.index, true)
             self:_push_one(record)
         end,
         on_finished = function()
