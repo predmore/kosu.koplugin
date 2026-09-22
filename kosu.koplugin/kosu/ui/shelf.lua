@@ -7,7 +7,7 @@ A missing cover is a letter tile until the file is downloaded.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
-local ButtonTable = require("ui/widget/buttontable")
+local Button = require("ui/widget/button")
 local Device = require("device")
 local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
@@ -384,8 +384,74 @@ local ShelfMenu = Menu:extend{
     name = "kosu_shelf",
 }
 
--- Library actions used to be menu rows. A ButtonTable under the title bar
--- keeps every action on two full-width rows so the cover grid starts higher.
+local function toolbar_rule(width, color)
+    return LineWidget:new{
+        background = color,
+        dimen = Geom:new{
+            w = width,
+            h = Size.line.medium,
+        },
+    }
+end
+
+-- One full-width row of KOReader buttons. A set width is kept; the rest share
+-- whatever is left after the vertical rules.
+local function toolbar_row(entries, width, show_parent)
+    local sep = Size.line.medium
+    local specified = 0
+    local flexible = 0
+    for i = 1, #entries do
+        if entries[i].width then
+            specified = specified + entries[i].width
+        else
+            flexible = flexible + 1
+        end
+    end
+    local available = width - sep * math.max(0, #entries - 1) - specified
+    local each = 1
+    if flexible > 0 then
+        each = math.floor(available / flexible)
+        if each < 1 then
+            each = 1
+        end
+    end
+    local buttons = {}
+    local height = 0
+    for i = 1, #entries do
+        local entry = entries[i]
+        local button = Button:new{
+            text = entry.text,
+            callback = entry.callback,
+            hold_callback = entry.hold_callback,
+            enabled = entry.enabled,
+            width = entry.width or each,
+            bordersize = 0,
+            margin = 0,
+            padding = Size.padding.buttontable,
+            padding_h = Size.padding.button,
+            show_parent = show_parent,
+        }
+        local button_h = button:getSize().h
+        if button_h > height then
+            height = button_h
+        end
+        buttons[i] = button
+    end
+    local widgets = {}
+    for i = 1, #buttons do
+        if i > 1 then
+            widgets[#widgets + 1] = LineWidget:new{
+                background = Blitbuffer.COLOR_GRAY,
+                dimen = Geom:new{ w = sep, h = height },
+            }
+        end
+        widgets[#widgets + 1] = buttons[i]
+    end
+    return HorizontalGroup:new(widgets), buttons
+end
+
+-- Library actions used to be menu rows. Two full-width button rows sit under
+-- the title bar so the cover grid starts higher.
 function ShelfMenu:_refresh_toolbar()
     if self._toolbar then
         local group = self.content_group
@@ -405,26 +471,24 @@ function ShelfMenu:_refresh_toolbar()
     if type(rows) ~= "table" or #rows == 0 or not self.content_group or not self.inner_dimen then
         return
     end
-    local buttons = ButtonTable:new{
-        width = self.inner_dimen.w,
-        buttons = rows,
-        zero_sep = true,
-        show_parent = self.show_parent,
-    }
-    -- The table is inside the menu. Leave key handling to the menu focus layout.
-    buttons.key_events = {}
-    self._toolbar_focus = buttons.buttons_layout
-    self._toolbar = VerticalGroup:new{
+    local width = self.inner_dimen.w
+    local blocks = {
         align = "left",
-        buttons,
-        LineWidget:new{
-            dimen = Geom:new{
-                w = self.inner_dimen.w,
-                h = Size.line.medium,
-            },
-            background = Blitbuffer.COLOR_BLACK,
-        },
+        toolbar_rule(width, Blitbuffer.COLOR_GRAY),
     }
+    local focus = {}
+    for i = 1, #rows do
+        local row_entries = rows[i]
+        if type(row_entries) == "table" and #row_entries > 0 then
+            local row, buttons = toolbar_row(row_entries, width, self.show_parent)
+            blocks[#blocks + 1] = row
+            focus[#focus + 1] = buttons
+            local color = i == #rows and Blitbuffer.COLOR_BLACK or Blitbuffer.COLOR_GRAY
+            blocks[#blocks + 1] = toolbar_rule(width, color)
+        end
+    end
+    self._toolbar_focus = focus
+    self._toolbar = VerticalGroup:new(blocks)
     local at = 1
     if self.content_group[1] and self.content_group[1] ~= self.item_group then
         at = 2
