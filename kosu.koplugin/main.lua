@@ -155,9 +155,9 @@ function Kosu:_install_exit()
     end
 
     local function wrap_show(method)
-        return function(app_self, title, items)
+        return function(app_self, title, items, extra)
             items = prepend_library_close(items)
-            return method(app_self, title, items)
+            return method(app_self, title, items, extra)
         end
     end
 
