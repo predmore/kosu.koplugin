@@ -929,6 +929,9 @@ same(library_page.mangas[1].last_read_at, 40, "library keeps lastReadAt")
 same(library_page.mangas[1].last_read_chapter_id, 9, "library keeps the continue chapter")
 check(not library_page.mangas[1].last_read_finished, "in-progress chapter is not finished")
 
+-- Leaving the reader and leaving Kosu
+dofile("tests/exit.lua")(check, same)
+
 if failures == 0 then
     print("ok")
 else

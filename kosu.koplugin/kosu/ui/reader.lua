@@ -9,6 +9,10 @@ ImageWidget (the same renderer the rest of KOReader uses for covers and pictures
 Manga defaults to right-to-left. The left side of the screen moves forward.
 Left-to-right comics use the opposite sides, matching KOReader books.
 A west swipe moves forward for left-to-right and backward for manga.
+
+Close, in the footer and in the center-tap menu, leaves this pager only.
+The chapter list or the library underneath stays. Progress is pushed from
+onCloseWidget; cached pages are left on disk.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -18,12 +22,14 @@ local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
 local ImageWidget = require("ui/widget/imagewidget")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
+local Exit = require("kosu.exit")
 local Session = require("kosu.session")
 local _ = require("gettext")
 
@@ -152,7 +158,38 @@ function Reader:paint()
     local footer = TextWidget:new{
         text = self:_footer_text(),
         face = Font:getFace("cfont", 16),
-        max_width = width,
+        max_width = math.max(20, width - math.floor(width / 4)),
+    }
+    local close_label = TextWidget:new{
+        text = _("Close"),
+        face = Font:getFace("cfont", 16),
+        max_width = math.max(20, math.floor(width / 4) - 8),
+    }
+    local close_w = close_label:getSize().w + 16
+    if close_w < 48 then
+        close_w = 48
+    end
+    local close_limit = math.max(1, math.floor(width / 4))
+    if close_w > close_limit then
+        close_w = close_limit
+    end
+    self._close_zone = {
+        x = 0,
+        y = image_h,
+        w = close_w,
+        h = footer_h,
+    }
+    local footer_row = HorizontalGroup:new{
+        align = "center",
+        allow_mirroring = false,
+        CenterContainer:new{
+            dimen = Geom:new{ w = close_w, h = footer_h },
+            close_label,
+        },
+        CenterContainer:new{
+            dimen = Geom:new{ w = math.max(1, width - close_w), h = footer_h },
+            footer,
+        },
     }
     self[1] = FrameContainer:new{
         width = width,
@@ -166,10 +203,7 @@ function Reader:paint()
                 dimen = Geom:new{ w = width, h = image_h },
                 page_widget,
             },
-            CenterContainer:new{
-                dimen = Geom:new{ w = width, h = footer_h },
-                footer,
-            },
+            footer_row,
         },
     }
     self.turns = self.turns + 1
@@ -223,10 +257,36 @@ function Reader:_position(arg, ges)
     return event and event.pos
 end
 
+function Reader:_tap_hits_close(pos)
+    local zone = self._close_zone
+    if not zone or not pos then
+        return false
+    end
+    return pos.x >= zone.x and pos.y >= zone.y
+        and pos.x < zone.x + zone.w and pos.y < zone.y + zone.h
+end
+
+function Reader:close()
+    if self._closed then
+        return true
+    end
+    -- Only this pager closes. The screen under it stays, and onCloseWidget
+    -- still runs on_close (App:_touch and App:_push_one).
+    local plan = Exit.reader_close_plan(self.under)
+    if plan.delete_cache or plan.delete_progress or plan.dismiss_under or not plan.push_progress then
+        return true
+    end
+    UIManager:close(self)
+    return true
+end
+
 function Reader:onTap(arg, ges)
     local pos = self:_position(arg, ges)
     if not pos then
         return true
+    end
+    if self:_tap_hits_close(pos) then
+        return self:close()
     end
     local x = pos.x
     local width = self.dimen.w
@@ -258,8 +318,7 @@ function Reader:onKosuDelta(delta)
 end
 
 function Reader:onCloseKosuReader()
-    UIManager:close(self)
-    return true
+    return self:close()
 end
 
 function Reader:_chrome()
@@ -282,7 +341,7 @@ function Reader:_chrome()
         }}
     end
     row(_("Close"), function()
-        UIManager:close(self)
+        self:close()
     end)
     if self.has_previous and self.open_previous then
         row(_("Previous chapter"), self.open_previous)
