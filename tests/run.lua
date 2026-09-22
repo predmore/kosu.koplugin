@@ -1250,7 +1250,7 @@ dofile("tests/exit.lua")(check, same)
 -- Plugin directory layout used by KOReader, Storefront, and the App Store
 dofile("tests/layout.lua")(check, same)
 
--- Suwayomi HTTP timeouts. Stubs KOReader modules, so it stays last.
+-- Suwayomi HTTP timeouts and the LuaSec redirect rule. Stubs KOReader modules, so it stays last.
 dofile("tests/http.lua")(check, same)
 
 if failures == 0 then

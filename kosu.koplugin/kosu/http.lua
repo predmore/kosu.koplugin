@@ -55,27 +55,39 @@ local function merged_headers(headers, extra)
     return out
 end
 
-function Http.request(req)
-    local url = req.url
+-- Exported so tests can check the redirect rule without opening a socket.
+function Http.request_table(req, sink)
     local body = req.body
     local headers = merged_headers(req.headers)
     if body then
         headers["Content-Length"] = #body
     end
+    local request = {
+        url = req.url,
+        method = req.method or "GET",
+        headers = headers,
+        sink = sink,
+        source = body and ltn12.source.string(body) or nil,
+    }
+    -- ssl.https returns nil, "redirect not supported" when this field is
+    -- truthy, and it does that before connecting. socket.http follows
+    -- redirects when the field is absent. false keeps a 303 visible, which
+    -- is how simple login reads the session cookie.
+    if req.redirect == false then
+        request.redirect = false
+    end
+    return request
+end
+
+function Http.request(req)
+    local url = req.url
     local chunks = {}
     -- The sink reads total_timeout when it is built, so arm it first.
     socketutil:set_timeout(
         req.block_timeout or Http.REQUEST_BLOCK_TIMEOUT,
         req.total_timeout or Http.REQUEST_TOTAL_TIMEOUT
     )
-    local request = {
-        url = url,
-        method = req.method or "GET",
-        headers = headers,
-        sink = socketutil.table_sink(chunks),
-        redirect = req.redirect ~= false,
-        source = body and ltn12.source.string(body) or nil,
-    }
+    local request = Http.request_table(req, socketutil.table_sink(chunks))
     local ok, result, code, response_headers = pcall(implementation(url).request, request)
     socketutil:reset_timeout()
     if not ok then
@@ -99,13 +111,12 @@ function Http.download(req)
         req.block_timeout or Http.DOWNLOAD_BLOCK_TIMEOUT,
         req.total_timeout or Http.DOWNLOAD_TOTAL_TIMEOUT
     )
-    local request = {
+    local request = Http.request_table({
         url = req.url,
         method = "GET",
-        headers = merged_headers(req.headers),
-        sink = socketutil.file_sink(file),
-        redirect = req.redirect ~= false,
-    }
+        headers = req.headers,
+        redirect = req.redirect,
+    }, socketutil.file_sink(file))
     local ok, result, code, response_headers = pcall(implementation(req.url).request, request)
     socketutil:reset_timeout()
     if not ok or result == nil or code ~= 200 then

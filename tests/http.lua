@@ -1,6 +1,6 @@
 --[[
-HTTP timeout policy. Stubs KOReader's socketutil so kosu.http can load
-under stock Lua 5.1. Loaded by tests/run.lua.
+HTTP timeout policy and the LuaSec redirect rule. Stubs KOReader's
+socketutil so kosu.http can load under stock Lua 5.1. Loaded by tests/run.lua.
 ]]
 
 return function(check, same)
@@ -117,6 +117,7 @@ return function(check, same)
     same(requests[1].method, "POST", "graphql method is kept")
     check(requests[1].source ~= nil, "graphql body is sent")
     same(requests[1].headers["Content-Length"], #payload, "graphql body length is set")
+    check(requests[1].redirect == nil, "graphql does not set redirect")
 
     Http.request({
         url = "http://192.168.1.20:4567/api/graphql",
@@ -147,6 +148,7 @@ return function(check, same)
     same(events[1], "set", "download arms the timeout first")
     same(events[2], "file_sink", "page bytes use the total-timeout file sink")
     same(events.file_total, Http.DOWNLOAD_TOTAL_TIMEOUT, "file sink sees the download total")
+    check(requests[#requests].redirect == nil, "a download omits redirect")
     same(events[4], "reset", "download restores timeouts")
     local saved = io.open(dest, "rb")
     local contents = saved:read("*a")
@@ -164,4 +166,21 @@ return function(check, same)
     same(kind, "network", "page timeout is a network failure")
     same(download_detail, "timeout", "page timeout keeps LuaSocket's timeout string")
     check(not io.open(dest, "rb"), "failed page download removes the partial file")
+
+    local followed = Http.request_table({
+        url = "https://suwayomi.example/api/graphql",
+        method = "POST",
+        headers = { ["Content-Type"] = "application/json" },
+        body = "{}",
+        redirect = true,
+    }, {})
+    check(followed.redirect == nil, "a truthy redirect is omitted")
+
+    local login = Http.request_table({
+        url = "https://suwayomi.example/login.html",
+        method = "POST",
+        body = "user=a&pass=b",
+        redirect = false,
+    }, {})
+    same(login.redirect, false, "simple login still disables redirects")
 end
