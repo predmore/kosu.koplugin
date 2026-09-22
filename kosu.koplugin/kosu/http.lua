@@ -2,7 +2,15 @@
 LuaSocket transport used by the Suwayomi client on device.
 
 GraphQL and image downloads both come through here. Callers pass absolute
-URLs and already-built headers. This file is not loaded by the unit tests.
+URLs and already-built headers.
+
+LuaSocket starts its total timer over on every receive, so a long body never
+accumulates toward `total_timeout` while chunks keep arriving. The block
+timeout is the one that comes back as "timeout": it bounds connect and each
+read, including the wait before Suwayomi writes the status line of a large
+chapter list, library page, or page-list fetch. A server that stays silent
+still fails at that bound. The KOReader sinks apply `total_timeout` across
+the whole call, so a body that keeps trickling stops too.
 ]]
 
 local ltn12 = require("ltn12")
@@ -13,6 +21,17 @@ local version = require("kosu.version")
 local Http = {}
 
 local USER_AGENT = "Kosu/" .. version .. " KOReader"
+
+-- KOReader's own default block timeout. The previous 10s (20s for images)
+-- is what the UI shows as "timeout" when a heavy response has not sent a
+-- byte yet. A server that stays silent still fails at this bound.
+Http.REQUEST_BLOCK_TIMEOUT = 60
+Http.DOWNLOAD_BLOCK_TIMEOUT = 60
+-- Wall-clock cap, enforced by the sinks below. Longer than the block
+-- timeout so a response that starts within the silent bound can finish
+-- transferring. Images are one file each and can be several megabytes.
+Http.REQUEST_TOTAL_TIMEOUT = 180
+Http.DOWNLOAD_TOTAL_TIMEOUT = 300
 
 local function implementation(url)
     if type(url) == "string" and url:match("^https://") then
@@ -43,16 +62,20 @@ function Http.request(req)
     if body then
         headers["Content-Length"] = #body
     end
-    local sink = {}
+    local chunks = {}
+    -- The sink reads total_timeout when it is built, so arm it first.
+    socketutil:set_timeout(
+        req.block_timeout or Http.REQUEST_BLOCK_TIMEOUT,
+        req.total_timeout or Http.REQUEST_TOTAL_TIMEOUT
+    )
     local request = {
         url = url,
         method = req.method or "GET",
         headers = headers,
-        sink = ltn12.sink.table(sink),
+        sink = socketutil.table_sink(chunks),
         redirect = req.redirect ~= false,
         source = body and ltn12.source.string(body) or nil,
     }
-    socketutil:set_timeout(req.block_timeout or 10, req.total_timeout or 45)
     local ok, result, code, response_headers = pcall(implementation(url).request, request)
     socketutil:reset_timeout()
     if not ok then
@@ -64,7 +87,7 @@ function Http.request(req)
         return nil, tostring(code or "network")
     end
     logger.dbg("kosu:", request.method, url, code)
-    return code, table.concat(sink), response_headers
+    return code, table.concat(chunks), response_headers
 end
 
 function Http.download(req)
@@ -72,14 +95,17 @@ function Http.download(req)
     if not file then
         return nil, open_err
     end
+    socketutil:set_timeout(
+        req.block_timeout or Http.DOWNLOAD_BLOCK_TIMEOUT,
+        req.total_timeout or Http.DOWNLOAD_TOTAL_TIMEOUT
+    )
     local request = {
         url = req.url,
         method = "GET",
         headers = merged_headers(req.headers),
-        sink = ltn12.sink.file(file),
+        sink = socketutil.file_sink(file),
         redirect = req.redirect ~= false,
     }
-    socketutil:set_timeout(req.block_timeout or 20, req.total_timeout or 120)
     local ok, result, code, response_headers = pcall(implementation(req.url).request, request)
     socketutil:reset_timeout()
     if not ok or result == nil or code ~= 200 then
