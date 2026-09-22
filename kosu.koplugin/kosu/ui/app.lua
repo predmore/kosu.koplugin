@@ -99,6 +99,7 @@ function App:_shelf(title, items, opts)
         title_bar_fm_style = true,
         cover_grid = opts.cover_grid and true or false,
         grid_columns = opts.grid_columns,
+        library_toolbar = opts.library_toolbar,
     }
     UIManager:show(menu)
     return menu
@@ -936,6 +937,85 @@ function App:_category_name(category_id)
     return _("All")
 end
 
+function App:_toolbar_button(text, callback, width)
+    return {
+        text = text,
+        callback = callback,
+        width = width,
+    }
+end
+
+-- Two full-width rows. Continue shares the first row with Close and Sort
+-- when a page is waiting; the filters stay on the second row either way.
+function App:_library_toolbar(view, state)
+    local Device = require("device")
+    local Size = require("ui/size")
+    local width = Device.screen:getWidth()
+    local sep = Size.line.medium
+    local close = self:_toolbar_button(_("Close"), function()
+        if self.close_library then
+            self.close_library()
+            return
+        end
+        local menu = self._library and self._library.menu
+        if menu and menu.onClose then
+            menu:onClose()
+        end
+    end)
+    local sort = self:_toolbar_button(self:_sort_label(), function()
+        self:_cycle_sort()
+    end)
+    local unread = self:_toolbar_button(
+        view.unread_only and _("Unread only") or _("All titles"),
+        function()
+            self:_toggle_unread_only()
+        end
+    )
+    local category_label = _("Category: All")
+    if state.category_id then
+        category_label = Dialogs.template(_("Category: %1"), self:_category_name(state.category_id))
+    end
+    local category = self:_toolbar_button(category_label, function()
+        self:_pick_category()
+    end)
+    local refresh = self:_toolbar_button(_("Refresh library"), function()
+        self:_refresh_library()
+    end)
+    local continue = self:_continue_target()
+    if not continue then
+        return {
+            { close, sort, unread },
+            { category, refresh },
+        }
+    end
+    local close_w = math.max(1, math.floor(width * 0.18))
+    local sort_w = math.max(1, math.floor(width * 0.32))
+    local continue_w = width - (sep * 2) - close_w - sort_w
+    if continue_w < 1 then
+        close_w = nil
+        sort_w = nil
+        continue_w = nil
+    end
+    close.width = close_w
+    sort.width = sort_w
+    local page = (continue.index or 0) + 1
+    local title = continue.manga_title or _("Manga")
+    return {
+        {
+            close,
+            self:_toolbar_button(
+                Dialogs.template(_("Continue p.%1: %2"), page, title),
+                function()
+                    self:_open_continue(continue)
+                end,
+                continue_w
+            ),
+            sort,
+        },
+        { unread, category, refresh },
+    }
+end
+
 function App:_render_library()
     local state = self._library
     local progress = self:_progress_map(state.server)
@@ -955,41 +1035,7 @@ function App:_render_library()
         end,
     })
     local items = {}
-    local continue = self:_continue_target()
-    if continue then
-        items[#items + 1] = {
-            text = Dialogs.template(_("Continue: %1"), continue.manga_title or _("Manga")),
-            mandatory = Dialogs.template(_("p.%1"), (continue.index or 0) + 1),
-            callback = function()
-                self:_open_continue(continue)
-            end,
-        }
-    end
-    items[#items + 1] = {
-        text = self:_sort_label(),
-        callback = function()
-            self:_cycle_sort()
-        end,
-    }
-    items[#items + 1] = {
-        text = view.unread_only and _("Unread only") or _("All titles"),
-        mandatory = view.unread_only and _("On") or _("Off"),
-        callback = function()
-            self:_toggle_unread_only()
-        end,
-    }
-    items[#items + 1] = {
-        text = state.category_id and Dialogs.template(_("Category: %1"), self:_category_name(state.category_id)) or _("Category: All"),
-        callback = function()
-            self:_pick_category()
-        end,
-    }
-    items[#items + 1] = {
-        text = _("Refresh library"),
-        callback = function()
-            self:_refresh_library()
-        end,
-    }
+    local toolbar = self:_library_toolbar(view, state)
     local sections = Library.group_by_category(shown, state.categories)
     local display = {}
     for s = 1, #sections do
@@ -1055,11 +1101,13 @@ function App:_render_library()
     if state.menu and state.menu.switchItemTable then
         state.menu.cover_grid = true
         state.menu.grid_columns = columns
+        state.menu.library_toolbar = toolbar
         state.menu = self:_replace_menu(state.menu, title, items)
     else
         state.menu = self:_shelf(title, items, {
             cover_grid = true,
             grid_columns = columns,
+            library_toolbar = toolbar,
         })
     end
 end

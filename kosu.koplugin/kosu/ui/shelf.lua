@@ -7,6 +7,7 @@ A missing cover is a letter tile until the file is downloaded.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
+local ButtonTable = require("ui/widget/buttontable")
 local Device = require("device")
 local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
@@ -383,6 +384,89 @@ local ShelfMenu = Menu:extend{
     name = "kosu_shelf",
 }
 
+-- Library actions used to be menu rows. A ButtonTable under the title bar
+-- keeps every action on two full-width rows so the cover grid starts higher.
+function ShelfMenu:_refresh_toolbar()
+    if self._toolbar then
+        local group = self.content_group
+        if group then
+            for i = #group, 1, -1 do
+                if group[i] == self._toolbar then
+                    table.remove(group, i)
+                    break
+                end
+            end
+        end
+        self._toolbar:free()
+        self._toolbar = nil
+        self._toolbar_focus = nil
+    end
+    local rows = self.library_toolbar
+    if type(rows) ~= "table" or #rows == 0 or not self.content_group or not self.inner_dimen then
+        return
+    end
+    local buttons = ButtonTable:new{
+        width = self.inner_dimen.w,
+        buttons = rows,
+        zero_sep = true,
+        show_parent = self.show_parent,
+    }
+    -- The table is inside the menu. Leave key handling to the menu focus layout.
+    buttons.key_events = {}
+    self._toolbar_focus = buttons.buttons_layout
+    self._toolbar = VerticalGroup:new{
+        align = "left",
+        buttons,
+        LineWidget:new{
+            dimen = Geom:new{
+                w = self.inner_dimen.w,
+                h = Size.line.medium,
+            },
+            background = Blitbuffer.COLOR_BLACK,
+        },
+    }
+    local at = 1
+    if self.content_group[1] and self.content_group[1] ~= self.item_group then
+        at = 2
+    end
+    table.insert(self.content_group, at, self._toolbar)
+    self.content_group:resetLayout()
+end
+
+function ShelfMenu:_recalculateDimen(no_recalculate_dimen)
+    Menu._recalculateDimen(self, no_recalculate_dimen)
+    if no_recalculate_dimen then
+        return
+    end
+    local extra = 0
+    if self._toolbar then
+        local size = self._toolbar:getSize()
+        extra = size and size.h or 0
+    end
+    if extra > 0 and self.available_height then
+        self.available_height = math.max(1, self.available_height - extra)
+    end
+end
+
+function ShelfMenu:mergeTitleBarIntoLayout()
+    local before = #self.layout
+    Menu.mergeTitleBarIntoLayout(self)
+    local rows = self._toolbar_focus
+    if type(rows) ~= "table" or #rows == 0 then
+        return
+    end
+    if Device:hasSymKey() or Device:hasScreenKB() then
+        return
+    end
+    local added = #self.layout - before
+    for i = 1, #rows do
+        table.insert(self.layout, added + i, rows[i])
+    end
+    if self.selected then
+        self.selected.y = self.selected.y + #rows
+    end
+end
+
 function ShelfMenu:_grid_metrics()
     local width = self.inner_dimen and self.inner_dimen.w or self.dimen.w
     local available = self.available_height or 0
@@ -490,6 +574,10 @@ function ShelfMenu:updateItems(select_number, no_recalculate_dimen)
     self.page_info:resetLayout()
     self.return_button:resetLayout()
     self.content_group:resetLayout()
+    self:_refresh_toolbar()
+    if self._toolbar then
+        no_recalculate_dimen = false
+    end
     self:_recalculateDimen(no_recalculate_dimen)
 
     if self.cover_grid then
