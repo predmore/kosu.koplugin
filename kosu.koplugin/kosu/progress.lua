@@ -181,6 +181,64 @@ function Progress.from_koreader_page(page, page_count)
     return index, is_read
 end
 
+function Progress.resume_index(record, page_count)
+    local index = 0
+    if type(record) == "table" then
+        index = whole(record.last_page_read)
+    end
+    if index < 0 then
+        index = 0
+    end
+    local count = whole(page_count)
+    if count <= 0 and type(record) == "table" then
+        count = whole(record.page_count)
+    end
+    if count > 0 and index > count - 1 then
+        index = count - 1
+    end
+    return index
+end
+
+-- The chapter to reopen, and the 0-based page that was last opened in it.
+-- This is the Suwayomi continue position: the page itself, not the chapter start.
+function Progress.continue_target(chapters)
+    local record = Progress.continue_from(chapters)
+    if not record then
+        return nil
+    end
+    return {
+        record = record,
+        index = Progress.resume_index(record),
+    }
+end
+
+-- Decide what an offline page turn should do once the server answers.
+-- "push" keeps the local page. "adopt" takes a strictly newer server read
+-- and must not upload the older local page over it.
+function Progress.reconcile(local_record, server_chapter, manga_id)
+    if type(local_record) ~= "table" then
+        return "keep", nil
+    end
+    if type(server_chapter) ~= "table" then
+        if Progress.is_dirty(local_record) then
+            return "push", local_record
+        end
+        return "keep", local_record
+    end
+    local merged, dirty = Progress.merge(
+        local_record,
+        server_chapter,
+        manga_id or local_record.manga_id
+    )
+    if merged ~= local_record then
+        return "adopt", merged
+    end
+    if dirty or Progress.is_dirty(merged) then
+        return "push", merged
+    end
+    return "keep", merged
+end
+
 function Progress.continue_from(chapters)
     local latest
     local latest_unread

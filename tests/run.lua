@@ -16,6 +16,7 @@ local Json = require("kosu.json")
 local Library = require("kosu.library")
 local Paths = require("kosu.paths")
 local Persist = require("kosu.persist")
+local Precache = require("kosu.precache")
 local Progress = require("kosu.progress")
 local Session = require("kosu.session")
 local Settings = require("kosu.settings")
@@ -212,6 +213,67 @@ local continued = Progress.continue_from({
     c = { updated_at = 7, is_read = false },
 })
 same(continued.updated_at, 7, "continue prefers the newest unread chapter")
+local continued_at = Progress.continue_target({
+    a = { chapter_id = 1, updated_at = 10, is_read = true, last_page_read = 9, page_count = 10 },
+    b = { chapter_id = 2, updated_at = 7, is_read = false, last_page_read = 4, page_count = 20 },
+})
+same(continued_at.record.chapter_id, 2, "continue stays on the unread chapter")
+same(continued_at.index, 4, "continue resumes at the page last read")
+
+-- Offline page turns stay on disk until a push succeeds.
+local offline_chapters = {}
+local offline_meta = {
+    chapter_id = 9,
+    manga_id = 4,
+    manga_title = "One",
+    chapter_title = "Mid",
+}
+local function visit(index, now)
+    local record = Progress.touch(offline_chapters["9"], offline_meta, index, 12, now)
+    offline_chapters["9"] = record
+    return record
+end
+visit(1, 10)
+visit(2, 11)
+local offline_record = visit(4, 12)
+check(Progress.is_dirty(offline_record), "offline page turns stay dirty")
+same(offline_record.synced_at, nil, "offline page turns are not marked synced")
+same(Progress.continue_target(offline_chapters).index, 4, "offline continue uses the last opened page")
+local push_action, push_record = Progress.reconcile(offline_record, nil, 4)
+same(push_action, "push", "offline progress is pushed when the server has no newer read")
+same(push_record.last_page_read, 4, "push keeps the offline page")
+check(Progress.is_dirty(push_record), "a failed push leaves the page dirty")
+same(Progress.continue_target(offline_chapters).index, 4, "failed push does not move the continue page")
+local older_action, older_record = Progress.reconcile(offline_record, {
+    id = 9,
+    lastPageRead = 0,
+    lastReadAt = 1,
+    isRead = false,
+    pageCount = 12,
+}, 4)
+same(older_action, "push", "an older server page does not discard the offline page")
+same(older_record.last_page_read, 4, "offline page wins over an older server page")
+Progress.mark_synced(push_record)
+check(not Progress.is_dirty(push_record), "a successful push clears the dirty flag")
+same(push_record.last_page_read, 4, "sync does not reset the page")
+local newer_server_action, newer_server = Progress.reconcile({
+    chapter_id = 9,
+    manga_id = 4,
+    last_page_read = 5,
+    page_count = 12,
+    is_read = false,
+    updated_at = 1003,
+    synced_at = nil,
+}, {
+    id = 9,
+    lastPageRead = 8,
+    lastReadAt = 5000,
+    isRead = false,
+    pageCount = 12,
+}, 4)
+same(newer_server_action, "adopt", "a strictly newer server read is not overwritten")
+same(newer_server.last_page_read, 8, "adopted server page is kept")
+check(not Progress.is_dirty(newer_server), "adopted server progress is clean")
 
 -- Library and session
 local chapters = {
@@ -254,6 +316,19 @@ check(server.access_token == nil, "password change clears the session")
 local rejected = Settings.add_server(settings, { base_url = "not a url", auth_mode = "none" })
 check(rejected == nil, "bad url is rejected")
 same(#settings.servers, 1, "rejected server is not stored")
+local remembered = Settings.normalize({
+    library = { sort = "last_read", unread_only = true },
+    reader = { chapter_order = "asc" },
+})
+same(remembered.library.sort, "last_read", "library sort is remembered")
+check(remembered.library.unread_only, "unread filter is remembered")
+same(remembered.reader.chapter_order, "asc", "chapter order is remembered")
+local forgotten = Settings.normalize({ library = { sort = "not-a-sort" } })
+same(forgotten.library.sort, "title", "unknown sort falls back to title")
+check(not forgotten.library.unread_only, "missing unread filter is off")
+same(Settings.cycle_library_sort("title"), "title_desc", "sort cycles from title")
+same(Settings.cycle_library_sort("last_read"), "title", "sort cycles back to title")
+same(Settings.normalize(nil).library.sort, "title", "new settings remember a default sort")
 
 -- Persist
 local dumped = Persist.dump({
@@ -394,6 +469,373 @@ for i = 1, #calls do
     end
 end
 check(saw_cookie, "later requests send the session cookie")
+
+-- Shelf sort, unread filter, covers, continue page, offline open, pre-cache.
+local shelf_mangas = {
+    { id = 1, title = "Beta", unread = 0 },
+    { id = 2, title = "Alpha", unread = 3 },
+    { id = 3, title = "Gamma", unread = 1, last_read_at = 50 },
+}
+local by_title = Library.sort_mangas(shelf_mangas, "title")
+same(by_title[1].title, "Alpha", "title sort is A-Z")
+same(by_title[3].title, "Gamma", "title sort orders the rest")
+local by_title_desc = Library.sort_mangas(shelf_mangas, "title_desc")
+same(by_title_desc[1].title, "Gamma", "reverse title sort")
+local by_unread = Library.sort_mangas(shelf_mangas, "unread")
+same(by_unread[1].id, 2, "unread sort puts the largest count first")
+same(by_unread[3].id, 1, "zero unread sorts last")
+local shelf_progress = {
+    ["9"] = {
+        chapter_id = 9,
+        manga_id = 1,
+        is_read = false,
+        last_page_read = 2,
+        updated_at = 80,
+        page_count = 10,
+    },
+}
+local by_recent = Library.sort_mangas(shelf_mangas, "last_read", shelf_progress)
+same(by_recent[1].id, 1, "last-read sort uses local progress time")
+local unread_shelf = Library.prepare_shelf(shelf_mangas, {
+    unread_only = true,
+    sort = "title",
+    progress = shelf_progress,
+})
+same(#unread_shelf, 3, "local in-progress manga stays in the unread filter")
+same(unread_shelf[1].title, "Alpha", "unread filter still applies the remembered sort")
+local finished_chapters = {
+    { id = 9, is_read = true, last_read_at = 10, last_page_read = 9, page_count = 10 },
+}
+check(not Library.manga_is_unread(
+    { id = 2, unread = 3 },
+    finished_chapters,
+    { ["9"] = { manga_id = 2, is_read = true, updated_at = 11, last_page_read = 9, page_count = 10 } }
+), "a fully read chapter list leaves the unread filter")
+local cover_rows = Library.decorate_covers(shelf_mangas, function(id)
+    if id == 2 then
+        return "/covers/2.jpg"
+    end
+end)
+same(cover_rows[1].cover_file, nil, "missing cover keeps the text row")
+same(cover_rows[1].manga.title, "Beta", "text row keeps the title")
+same(cover_rows[2].cover_file, "/covers/2.jpg", "known cover file is attached")
+local missing_covers = Library.missing_cover_ids(shelf_mangas, function(id)
+    return id == 2
+end)
+same(#missing_covers, 2, "only missing covers are fetched")
+same(missing_covers[1], 1, "missing cover ids follow shelf order")
+
+local resume = Library.resume_for_manga({
+    { id = 1, source_order = 1, is_read = true, last_page_read = 10, last_read_at = 10, page_count = 11 },
+    { id = 2, source_order = 2, is_read = false, last_page_read = 4, last_read_at = 20, page_count = 20 },
+    { id = 3, source_order = 3, is_read = false, last_page_read = 0, last_read_at = 0, page_count = 15 },
+}, {})
+same(resume.chapter.id, 2, "manga continue picks the chapter in progress")
+same(resume.index, 4, "manga continue uses the page last read")
+local resume_local = Library.resume_for_manga({
+    { id = 2, source_order = 1, is_read = false, last_page_read = 1, last_read_at = 10, page_count = 20 },
+}, {
+    ["2"] = {
+        chapter_id = 2,
+        manga_id = 1,
+        is_read = false,
+        last_page_read = 6,
+        updated_at = 50,
+        page_count = 20,
+    },
+})
+same(resume_local.index, 6, "newer local page wins over the server chapter")
+same(Library.session_index(6, { last_page_read = 0, page_count = 20 }, 20), 6, "explicit continue page is kept")
+same(Library.session_index(nil, { last_page_read = 6, page_count = 20 }, 20), 6, "merged progress supplies the page")
+same(Library.session_index(nil, nil, 20), 0, "unknown progress starts at the first page")
+same(Library.chapter_badge(
+    { is_read = false, last_page_read = 1, last_read_at = 3 },
+    nil
+), "started", "a started chapter is marked")
+local server_resume = Library.server_continue({
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 5,
+        last_read_at = 40,
+        last_read_name = "Mid",
+        last_read_finished = false,
+    },
+})
+same(server_resume.index, 5, "server continue uses lastPageRead")
+same(server_resume.chapter_id, 9, "server continue uses the last read chapter")
+local server_next = Library.server_continue({
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 11,
+        last_read_at = 40,
+        last_read_finished = true,
+        first_unread_chapter_id = 10,
+        first_unread_name = "Next",
+    },
+})
+same(server_next.chapter_id, 10, "a finished chapter continues into the next unread one")
+same(server_next.index, 0, "the next unread chapter starts at its first page")
+local global_continue = Library.continue_target(offline_chapters, {
+    {
+        id = 8,
+        title = "Other",
+        last_read_chapter_id = 3,
+        last_read_page = 1,
+        last_read_at = 1,
+    },
+})
+same(global_continue.source, "local", "local progress wins continue over the library payload")
+same(global_continue.index, 4, "global continue keeps the offline page")
+local newer_server_continue = Library.continue_target({
+    ["9"] = {
+        chapter_id = 9,
+        manga_id = 4,
+        manga_title = "One",
+        chapter_title = "Old",
+        last_page_read = 2,
+        page_count = 20,
+        is_read = false,
+        updated_at = 10,
+    },
+}, {
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 8,
+        last_read_at = 50,
+        last_read_name = "Mid",
+        last_read_finished = false,
+    },
+})
+same(newer_server_continue.source, "server", "a strictly newer server read wins continue")
+same(newer_server_continue.index, 8, "continue uses the newer server page")
+same(newer_server_continue.chapter_id, 9, "continue stays on the newer server chapter")
+local finished_local = Library.continue_target({
+    ["9"] = {
+        chapter_id = 9,
+        manga_id = 4,
+        manga_title = "One",
+        chapter_title = "Done",
+        last_page_read = 11,
+        page_count = 12,
+        is_read = true,
+        updated_at = 80,
+    },
+}, {
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 11,
+        last_read_at = 40,
+        last_read_finished = true,
+        first_unread_chapter_id = 10,
+        first_unread_name = "Next",
+    },
+})
+same(finished_local.source, "local", "a newer finished local chapter still wins the timestamp")
+same(finished_local.chapter_id, 10, "a finished local chapter continues into the next unread one")
+same(finished_local.index, 0, "that next chapter starts at the first page")
+local tied = Library.continue_target({
+    ["9"] = {
+        chapter_id = 9,
+        manga_id = 4,
+        last_page_read = 4,
+        page_count = 12,
+        is_read = false,
+        updated_at = 40,
+    },
+}, {
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 8,
+        last_read_at = 40,
+        last_read_finished = false,
+    },
+})
+same(tied.source, "local", "an equal server clock keeps the local page")
+same(tied.index, 4, "an equal server clock does not replace the local page")
+local after_finished = Library.next_unread({
+    { id = 9, source_order = 1, is_read = true, last_read_at = 10, page_count = 12 },
+    { id = 10, source_order = 2, is_read = true, last_read_at = 20, page_count = 8 },
+    { id = 11, source_order = 3, is_read = false, last_read_at = 0, page_count = 8 },
+}, 9, {})
+same(after_finished.id, 11, "continue skips finished chapters for the next unread one")
+local fresh_snapshot = Library.server_snapshot({
+    chapter_id = 9,
+    page_count = 12,
+}, {
+    ["4"] = {
+        { id = 9, last_page_read = 1, last_read_at = 10, is_read = false, page_count = 12 },
+    },
+}, {
+    {
+        last_read_chapter_id = 9,
+        last_read_page = 8,
+        last_read_at = 50,
+        last_read_finished = false,
+    },
+})
+same(fresh_snapshot.last_page_read, 8, "library last-read wins over a stale chapter row")
+local stale_library = Library.server_snapshot({
+    chapter_id = 9,
+    page_count = 12,
+}, {
+    ["4"] = {
+        { id = 9, last_page_read = 6, last_read_at = 80, is_read = false, page_count = 12 },
+    },
+}, {
+    {
+        last_read_chapter_id = 9,
+        last_read_page = 1,
+        last_read_at = 10,
+        last_read_finished = false,
+    },
+})
+same(stale_library.last_page_read, 6, "a newer chapter row wins over an older library read")
+local adopted_action, adopted_page = Progress.reconcile({
+    chapter_id = 9,
+    manga_id = 4,
+    last_page_read = 4,
+    page_count = 12,
+    is_read = false,
+    updated_at = 12,
+    synced_at = nil,
+}, fresh_snapshot, 4)
+same(adopted_action, "adopt", "sync adopts the newer library page instead of uploading")
+same(adopted_page.last_page_read, 8, "the adopted page is the library page")
+local hinted = Library.apply_server_read({
+    id = 9,
+    name = "Mid",
+    last_page_read = 0,
+    last_read_at = 0,
+    is_read = false,
+    page_count = 12,
+}, fresh_snapshot)
+same(hinted.name, "Mid", "a server hint keeps the chapter name")
+same(hinted.last_page_read, 8, "a cached chapter picks up the newer server page")
+same(Library.apply_server_read(hinted, {
+    last_page_read = 1,
+    last_read_at = 10,
+    is_read = false,
+}).last_page_read, 8, "an older server hint does not move the page")
+
+same(Library.open_plan(true, true), "cache", "a manifest skips the network even when online")
+same(Library.open_plan(true, false), "cache", "a manifest opens offline")
+same(Library.open_plan(false, true), "fetch", "missing pages are fetched online")
+same(Library.open_plan(false, false), "unavailable", "offline without a manifest cannot open")
+local manifest = {
+    chapter_id = 9,
+    manga_id = 4,
+    chapter_title = "Mid",
+    source_order = 2,
+    page_count = 3,
+    pages = { { url = "a" }, { url = "b" }, { url = "c" } },
+}
+check(Library.has_manifest(manifest), "manifest with pages is usable offline")
+local index_doc = Library.add_index_entry(nil, Library.index_entry_from_manifest(manifest))
+local indexed = Library.chapters_from_index(index_doc, 4)
+same(indexed[1].id, 9, "chapter index finds the cached chapter")
+local saved_chapters = { { id = 1, name = "One", source_order = 1, manga_id = 4 } }
+local opened_offline = Library.merge_chapters(saved_chapters, indexed)
+same(#opened_offline, 2, "saved chapters plus manifests are one list")
+same(opened_offline[1].id, 1, "saved chapter order is kept")
+same(Library.chapters_from_manifests({
+    manifest,
+    { chapter_id = 8, manga_id = 9, pages = { { url = "z" } } },
+}, 4)[1].id, 9, "disk manifests are filtered by manga")
+local stored = Library.store_page(nil, {
+    mangas = { { id = 4, title = "One" } },
+    categories = {},
+    has_next = false,
+    offset = 0,
+}, false, 10)
+stored = Library.store_chapters(stored, 4, indexed)
+local refreshed = Library.store_page(stored, {
+    mangas = { { id = 4, title = "One" }, { id = 5, title = "Two" } },
+    has_next = true,
+    offset = 0,
+}, false, 11)
+same(refreshed.chapter_lists["4"][1].id, 9, "refresh keeps saved chapter lists")
+same(#refreshed.mangas, 2, "refresh replaces the manga page")
+local appended = Library.store_page(refreshed, {
+    mangas = { { id = 6, title = "Three" } },
+    has_next = false,
+    offset = 50,
+}, true, 12)
+same(#appended.mangas, 3, "more manga appends a page")
+same(appended.chapter_lists["4"][1].id, 9, "append keeps saved chapter lists")
+same(Paths.chapter_index("/data/cache/kosu", "s1"), "/data/cache/kosu/pages/s1/chapters.lua", "chapter index path")
+
+local precache_chapters = {
+    { id = 1, is_read = true, name = "One" },
+    { id = 2, is_read = false, name = "Two" },
+    { id = 3, is_read = false, name = "Three" },
+}
+same(#Precache.select(precache_chapters, { mode = "all" }), 3, "pre-cache can take every chapter")
+local unread_download = Precache.select(precache_chapters, { mode = "unread" })
+same(#unread_download, 2, "pre-cache can take unread chapters")
+same(unread_download[1].id, 2, "unread pre-cache skips finished chapters")
+local selected_download = Precache.select(precache_chapters, { mode = "selected", ids = { [3] = true } })
+same(#selected_download, 1, "pre-cache honors the selection")
+same(selected_download[1].id, 3, "pre-cache selection keeps the chosen chapter")
+deep_same(Precache.missing_page_indexes(4, function(index)
+    return index == 0 or index == 2
+end), { 1, 3 }, "pre-cache skips pages already on disk")
+check(Precache.is_complete({
+    pages = { { file = "0000.jpg" }, { file = "0001.jpg" } },
+}, function()
+    return true
+end), "complete cache has no missing pages")
+check(not Precache.is_complete({
+    pages = { { file = "0000.jpg" }, {} },
+}, function(index)
+    return index == 0
+end), "a missing page is not a complete cache")
+
+local lib_client = Client.new({
+    base_url = "http://192.168.1.20:4567",
+    auth_mode = "none",
+}, function()
+    return 200, Json.encode({
+        data = {
+            categories = { nodes = {} },
+            mangas = {
+                nodes = {
+                    {
+                        id = 4,
+                        title = "One",
+                        unreadCount = 2,
+                        categories = { nodes = {} },
+                        lastReadChapter = {
+                            id = 9,
+                            name = "Mid",
+                            chapterNumber = 3,
+                            lastPageRead = 5,
+                            lastReadAt = "40",
+                            isRead = false,
+                        },
+                        firstUnreadChapter = { id = 9, name = "Mid", chapterNumber = 3 },
+                    },
+                },
+                pageInfo = { hasNextPage = false },
+                totalCount = 1,
+            },
+        },
+    }), {}
+end, { now = function() return 1 end })
+local library_page = lib_client:library(0)
+same(library_page.mangas[1].last_read_page, 5, "library keeps lastPageRead for continue")
+same(library_page.mangas[1].last_read_at, 40, "library keeps lastReadAt")
+same(library_page.mangas[1].last_read_chapter_id, 9, "library keeps the continue chapter")
+check(not library_page.mangas[1].last_read_finished, "in-progress chapter is not finished")
 
 if failures == 0 then
     print("ok")

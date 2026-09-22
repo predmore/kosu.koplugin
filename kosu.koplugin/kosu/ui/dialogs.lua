@@ -19,7 +19,9 @@ local MESSAGES = {
     no_pages = _("This chapter has no pages yet."),
     missing_page = _("That page is not saved on this device, and the server could not be reached."),
     simple_login_failed = _("Simple login failed. Check the username and password."),
-    no_progress = _("No chapter has been opened on this device yet."),
+    no_progress = _("No chapter has been opened yet."),
+    not_cached = _("That chapter is not saved on this device, and the server could not be reached."),
+    not_cached_title = _("No saved chapters for this title, and the server could not be reached."),
 }
 
 function Dialogs.text(code, detail)

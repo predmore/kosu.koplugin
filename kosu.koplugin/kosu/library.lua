@@ -1,6 +1,12 @@
 --[[--
 Sorting and labeling for library and chapter lists.
+
+Shelf sort and the unread filter are remembered by the caller (settings).
+A continue target resumes at `last_page_read` (0-based), which is the page
+last opened, including a page that was only stored locally.
 ]]
+
+local Progress = require("kosu.progress")
 
 local Library = {}
 
@@ -92,6 +98,571 @@ function Library.merge_page(existing, incoming)
         if not seen[incoming[i].id] then
             merged[#merged + 1] = incoming[i]
             seen[incoming[i].id] = true
+        end
+    end
+    return merged
+end
+
+local SHELF_SORTS = {
+    title = true,
+    title_desc = true,
+    unread = true,
+    last_read = true,
+}
+
+function Library.normalize_sort(sort)
+    if SHELF_SORTS[sort] then
+        return sort
+    end
+    return "title"
+end
+
+function Library.has_manifest(manifest)
+    return type(manifest) == "table"
+        and type(manifest.pages) == "table"
+        and #manifest.pages > 0
+end
+
+-- A cached chapter opens from its manifest. Page bytes that are missing are
+-- streamed later; the chapter list itself is not fetched again.
+function Library.open_plan(has_manifest, online)
+    if has_manifest then
+        return "cache"
+    end
+    if online then
+        return "fetch"
+    end
+    return "unavailable"
+end
+
+function Library.session_index(start_index, merged, page_count)
+    if start_index ~= nil then
+        return Progress.resume_index({
+            last_page_read = start_index,
+            page_count = page_count,
+        }, page_count)
+    end
+    if type(merged) == "table" then
+        return Progress.resume_index(merged, page_count)
+    end
+    return 0
+end
+
+-- Local progress wins when it is at least as new as the server chapter.
+-- `stamp` is what "opened" means: a never-read chapter stays at 0.
+function Library.reading_state(chapter, record)
+    chapter = chapter or {}
+    local server_time = tonumber(chapter.last_read_at) or 0
+    local local_time = -1
+    if type(record) == "table" then
+        local_time = tonumber(record.updated_at) or 0
+    end
+    if type(record) == "table" and local_time >= server_time then
+        local page_count = chapter.page_count
+        if (tonumber(record.page_count) or 0) > (tonumber(page_count) or 0) then
+            page_count = record.page_count
+        end
+        return {
+            index = Progress.resume_index(record, page_count),
+            is_read = record.is_read and true or false,
+            stamp = local_time,
+        }
+    end
+    local page_count = chapter.page_count
+    local remote = {
+        last_page_read = chapter.last_page_read or 0,
+        page_count = page_count,
+        is_read = chapter.is_read and true or false,
+    }
+    if type(record) == "table" and record.is_read then
+        remote.is_read = true
+    end
+    return {
+        index = Progress.resume_index(remote, page_count),
+        is_read = remote.is_read,
+        stamp = server_time,
+    }
+end
+
+function Library.chapter_badge(chapter, record)
+    local state = Library.reading_state(chapter, record)
+    if state.is_read then
+        return "read"
+    end
+    if state.stamp > 0 and state.index > 0 then
+        return "started"
+    end
+end
+
+function Library.manga_is_unread(manga, chapter_list, progress_by_id)
+    if type(chapter_list) == "table" and #chapter_list > 0 then
+        for i = 1, #chapter_list do
+            local chapter = chapter_list[i]
+            local record = progress_by_id and progress_by_id[tostring(chapter.id)] or nil
+            if not Library.reading_state(chapter, record).is_read then
+                return true
+            end
+        end
+        return false
+    end
+    if (tonumber(manga.unread) or 0) > 0 then
+        return true
+    end
+    if manga.first_unread_chapter_id then
+        return true
+    end
+    if type(progress_by_id) == "table" then
+        for _, record in pairs(progress_by_id) do
+            if type(record) == "table" and record.manga_id == manga.id and not record.is_read then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function Library.last_read_stamp(manga, progress_by_id)
+    local stamp = tonumber(manga.last_read_at) or 0
+    if type(progress_by_id) == "table" then
+        for _, record in pairs(progress_by_id) do
+            if type(record) == "table" and record.manga_id == manga.id then
+                local updated = tonumber(record.updated_at) or 0
+                if updated > stamp then
+                    stamp = updated
+                end
+            end
+        end
+    end
+    return stamp
+end
+
+local function title_key(manga)
+    local title = manga.title
+    if type(title) ~= "string" then
+        title = ""
+    end
+    return title:lower()
+end
+
+local function id_key(manga)
+    return tonumber(manga.id) or 0
+end
+
+function Library.sort_mangas(mangas, sort, progress_by_id)
+    sort = Library.normalize_sort(sort)
+    local copy = {}
+    for i = 1, #(mangas or {}) do
+        copy[i] = mangas[i]
+    end
+    table.sort(copy, function(left, right)
+        if sort == "unread" then
+            local left_unread = tonumber(left.unread) or 0
+            local right_unread = tonumber(right.unread) or 0
+            if left_unread ~= right_unread then
+                return left_unread > right_unread
+            end
+        elseif sort == "last_read" then
+            local left_stamp = Library.last_read_stamp(left, progress_by_id)
+            local right_stamp = Library.last_read_stamp(right, progress_by_id)
+            if left_stamp ~= right_stamp then
+                return left_stamp > right_stamp
+            end
+        end
+        local left_title = title_key(left)
+        local right_title = title_key(right)
+        if left_title ~= right_title then
+            if sort == "title_desc" then
+                return left_title > right_title
+            end
+            return left_title < right_title
+        end
+        return id_key(left) < id_key(right)
+    end)
+    return copy
+end
+
+function Library.prepare_shelf(mangas, opts)
+    opts = opts or {}
+    local filtered = Library.filter_category(mangas or {}, opts.category_id)
+    if opts.unread_only then
+        local unread = {}
+        for i = 1, #filtered do
+            local manga = filtered[i]
+            local chapter_list
+            if opts.chapters_for then
+                chapter_list = opts.chapters_for(manga.id)
+            end
+            if Library.manga_is_unread(manga, chapter_list, opts.progress) then
+                unread[#unread + 1] = manga
+            end
+        end
+        filtered = unread
+    end
+    return Library.sort_mangas(filtered, opts.sort, opts.progress)
+end
+
+function Library.decorate_covers(mangas, cover_for)
+    local rows = {}
+    for i = 1, #(mangas or {}) do
+        local cover
+        if cover_for then
+            cover = cover_for(mangas[i].id)
+            if cover == "" then
+                cover = nil
+            end
+        end
+        rows[i] = {
+            manga = mangas[i],
+            cover_file = cover,
+        }
+    end
+    return rows
+end
+
+function Library.missing_cover_ids(mangas, has_cover)
+    local missing = {}
+    for i = 1, #(mangas or {}) do
+        local id = mangas[i].id
+        if id ~= nil and not has_cover(id) then
+            missing[#missing + 1] = id
+        end
+    end
+    return missing
+end
+
+local function same_id(left, right)
+    if left == nil or right == nil then
+        return false
+    end
+    return left == right or tostring(left) == tostring(right)
+end
+
+-- The newest server view of one chapter: a saved chapter row, or the
+-- library's last-read chapter when that snapshot is strictly newer.
+function Library.server_snapshot(record, lists, mangas)
+    if type(record) ~= "table" or record.chapter_id == nil then
+        return nil
+    end
+    local from_list
+    for _, chapters in pairs(lists or {}) do
+        if type(chapters) == "table" then
+            for i = 1, #chapters do
+                if same_id(chapters[i].id, record.chapter_id) then
+                    from_list = chapters[i]
+                    break
+                end
+            end
+        end
+        if from_list then
+            break
+        end
+    end
+    local from_manga
+    for i = 1, #(mangas or {}) do
+        local manga = mangas[i]
+        if same_id(manga.last_read_chapter_id, record.chapter_id) then
+            from_manga = {
+                id = manga.last_read_chapter_id,
+                last_page_read = tonumber(manga.last_read_page) or 0,
+                last_read_at = tonumber(manga.last_read_at) or 0,
+                is_read = manga.last_read_finished and true or false,
+                page_count = record.page_count,
+            }
+            break
+        end
+    end
+    if from_manga and (not from_list or (tonumber(from_manga.last_read_at) or 0) > (tonumber(from_list.last_read_at) or 0)) then
+        return from_manga
+    end
+    return from_list
+end
+
+function Library.apply_server_read(chapter, snapshot)
+    if type(chapter) ~= "table" or type(snapshot) ~= "table" then
+        return chapter
+    end
+    if (tonumber(snapshot.last_read_at) or 0) <= (tonumber(chapter.last_read_at) or 0) then
+        return chapter
+    end
+    local copy = {}
+    for key, value in pairs(chapter) do
+        copy[key] = value
+    end
+    copy.last_page_read = tonumber(snapshot.last_page_read) or 0
+    copy.last_read_at = tonumber(snapshot.last_read_at) or 0
+    copy.is_read = snapshot.is_read and true or false
+    local pages = tonumber(snapshot.page_count) or 0
+    if pages > (tonumber(copy.page_count) or 0) then
+        copy.page_count = pages
+    end
+    return copy
+end
+
+-- The next unread chapter after `after_id` in source order.
+function Library.next_unread(chapters, after_id, progress_by_id)
+    local ordered = Library.sort_chapters(chapters or {}, "asc")
+    local seen = false
+    for i = 1, #ordered do
+        local chapter = ordered[i]
+        if seen then
+            local record = progress_by_id and progress_by_id[tostring(chapter.id)] or nil
+            if not Library.reading_state(chapter, record).is_read then
+                return chapter
+            end
+        elseif same_id(chapter.id, after_id) then
+            seen = true
+        end
+    end
+end
+
+function Library.resume_for_manga(chapters, progress_by_id)
+    if type(chapters) ~= "table" or #chapters == 0 then
+        return nil
+    end
+    local ordered = Library.sort_chapters(chapters, "asc")
+    local best
+    local first_unread
+    local latest_read
+    for i = 1, #ordered do
+        local chapter = ordered[i]
+        local record = progress_by_id and progress_by_id[tostring(chapter.id)] or nil
+        local state = Library.reading_state(chapter, record)
+        if not state.is_read then
+            if not first_unread then
+                first_unread = chapter
+            end
+            if state.stamp > 0 then
+                local order = chapter.source_order or 0
+                local best_order = best and (best.chapter.source_order or 0) or -1
+                if not best or state.stamp > best.stamp or (state.stamp == best.stamp and order > best_order) then
+                    best = {
+                        chapter = chapter,
+                        index = state.index,
+                        stamp = state.stamp,
+                    }
+                end
+            end
+        elseif not latest_read or state.stamp >= latest_read.stamp then
+            latest_read = {
+                chapter = chapter,
+                index = state.index,
+                stamp = state.stamp,
+            }
+        end
+    end
+    if best then
+        return { chapter = best.chapter, index = best.index }
+    end
+    if first_unread then
+        return { chapter = first_unread, index = 0 }
+    end
+    if latest_read and latest_read.stamp > 0 then
+        return { chapter = latest_read.chapter, index = latest_read.index }
+    end
+    return { chapter = ordered[1], index = 0 }
+end
+
+function Library.continue_target(progress_chapters, mangas)
+    local local_target = Progress.continue_target(progress_chapters)
+    local remote = Library.server_continue(mangas)
+    local record = local_target and local_target.record or nil
+    -- A strictly newer server read wins. An equal or older server clock keeps
+    -- the local page, including a page that was only stored offline.
+    if remote and (not record or (tonumber(remote.stamp) or 0) > (tonumber(record.updated_at) or 0)) then
+        remote.source = "server"
+        return remote
+    end
+    if not record then
+        return nil
+    end
+    local chapter_id = record.chapter_id
+    local index = local_target.index
+    local chapter_title = record.chapter_title or ""
+    local manga_title = record.manga_title
+    if record.is_read then
+        local manga
+        for i = 1, #(mangas or {}) do
+            if same_id(mangas[i].id, record.manga_id) then
+                manga = mangas[i]
+                break
+            end
+        end
+        local next_id = manga and manga.first_unread_chapter_id
+        if next_id and not same_id(next_id, record.chapter_id) then
+            local other = progress_chapters and progress_chapters[tostring(next_id)]
+            if not (type(other) == "table" and other.is_read) then
+                chapter_id = next_id
+                index = 0
+                chapter_title = manga.first_unread_name or ""
+                if type(manga.title) == "string" and manga.title ~= "" then
+                    manga_title = manga.title
+                end
+            end
+        end
+    end
+    return {
+        manga_id = record.manga_id,
+        manga_title = manga_title,
+        chapter_id = chapter_id,
+        chapter_title = chapter_title,
+        index = index,
+        source = "local",
+    }
+end
+
+function Library.server_continue(mangas)
+    local best
+    local best_stamp = -1
+    local best_id = -1
+    for i = 1, #(mangas or {}) do
+        local manga = mangas[i]
+        if manga.last_read_chapter_id then
+            local stamp = tonumber(manga.last_read_at) or 0
+            local id = tonumber(manga.id) or 0
+            if not best or stamp > best_stamp or (stamp == best_stamp and id > best_id) then
+                best = manga
+                best_stamp = stamp
+                best_id = id
+            end
+        end
+    end
+    if not best then
+        return nil
+    end
+    local chapter_id = best.last_read_chapter_id
+    local index = tonumber(best.last_read_page) or 0
+    local chapter_title = best.last_read_name or ""
+    if best.last_read_finished and best.first_unread_chapter_id then
+        chapter_id = best.first_unread_chapter_id
+        index = 0
+        chapter_title = best.first_unread_name or ""
+    end
+    if index < 0 then
+        index = 0
+    end
+    return {
+        manga_id = best.id,
+        manga_title = best.title,
+        chapter_id = chapter_id,
+        chapter_title = chapter_title,
+        index = index,
+        stamp = best_stamp,
+    }
+end
+
+function Library.store_page(previous, page, append, now)
+    local mangas = page.mangas or {}
+    if append and previous and type(previous.mangas) == "table" then
+        mangas = Library.merge_page(previous.mangas, mangas)
+    end
+    return {
+        fetched_at = now,
+        categories = page.categories or (previous and previous.categories) or {},
+        mangas = mangas,
+        has_next = page.has_next and true or false,
+        offset = page.offset or 0,
+        chapter_lists = (previous and previous.chapter_lists) or {},
+    }
+end
+
+function Library.store_chapters(bucket, manga_id, chapters)
+    local next_bucket = {}
+    for key, value in pairs(bucket or {}) do
+        next_bucket[key] = value
+    end
+    local lists = {}
+    local previous_lists = (bucket and bucket.chapter_lists) or {}
+    for key, value in pairs(previous_lists) do
+        lists[key] = value
+    end
+    lists[tostring(manga_id)] = chapters or {}
+    next_bucket.chapter_lists = lists
+    if type(next_bucket.mangas) ~= "table" then
+        next_bucket.mangas = {}
+    end
+    return next_bucket
+end
+
+function Library.index_entry_from_manifest(manifest, chapter)
+    if type(manifest) ~= "table" or manifest.chapter_id == nil then
+        return nil
+    end
+    local manga_id = manifest.manga_id or (chapter and chapter.manga_id)
+    if manga_id == nil then
+        return nil
+    end
+    local name = ""
+    if chapter and type(chapter.name) == "string" and chapter.name ~= "" then
+        name = chapter.name
+    elseif type(manifest.chapter_title) == "string" then
+        name = manifest.chapter_title
+    end
+    return {
+        id = manifest.chapter_id,
+        manga_id = manga_id,
+        name = name,
+        chapter_number = (chapter and chapter.chapter_number) or manifest.chapter_number,
+        source_order = (chapter and chapter.source_order) or manifest.source_order or 0,
+        page_count = manifest.page_count or #(manifest.pages or {}),
+        last_page_read = 0,
+        last_read_at = 0,
+        is_read = false,
+    }
+end
+
+function Library.add_index_entry(index_doc, entry)
+    local doc = {
+        version = 1,
+        chapters = {},
+    }
+    if type(index_doc) == "table" and type(index_doc.chapters) == "table" then
+        for key, value in pairs(index_doc.chapters) do
+            doc.chapters[key] = value
+        end
+    end
+    if type(entry) == "table" and entry.id ~= nil then
+        doc.chapters[tostring(entry.id)] = entry
+    end
+    return doc
+end
+
+function Library.chapters_from_index(index_doc, manga_id)
+    local chapters = {}
+    local entries = index_doc and index_doc.chapters or {}
+    for _, entry in pairs(entries) do
+        if type(entry) == "table" and entry.manga_id == manga_id and entry.id ~= nil then
+            chapters[#chapters + 1] = entry
+        end
+    end
+    return Library.sort_chapters(chapters, "asc")
+end
+
+function Library.chapters_from_manifests(manifests, manga_id)
+    local chapters = {}
+    for i = 1, #(manifests or {}) do
+        local entry = Library.index_entry_from_manifest(manifests[i])
+        if entry and entry.manga_id == manga_id then
+            chapters[#chapters + 1] = entry
+        end
+    end
+    return chapters
+end
+
+function Library.merge_chapters(primary, extra)
+    local seen = {}
+    local merged = {}
+    for i = 1, #(primary or {}) do
+        local chapter = primary[i]
+        merged[#merged + 1] = chapter
+        if chapter.id ~= nil then
+            seen[tostring(chapter.id)] = true
+        end
+    end
+    for i = 1, #(extra or {}) do
+        local chapter = extra[i]
+        if chapter.id ~= nil and not seen[tostring(chapter.id)] then
+            merged[#merged + 1] = chapter
+            seen[tostring(chapter.id)] = true
         end
     end
     return merged

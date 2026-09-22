@@ -12,6 +12,7 @@ local Images = require("kosu.images")
 local Library = require("kosu.library")
 local Paths = require("kosu.paths")
 local Persist = require("kosu.persist")
+local Precache = require("kosu.precache")
 local Progress = require("kosu.progress")
 local Session = require("kosu.session")
 local Settings = require("kosu.settings")
@@ -68,6 +69,21 @@ function App:_menu(title, items)
     local Menu = require("ui/widget/menu")
     local UIManager = require("ui/uimanager")
     local menu = Menu:new{
+        title = title,
+        item_table = items,
+        covers_fullscreen = true,
+        is_popout = false,
+        is_borderless = true,
+        title_bar_fm_style = true,
+    }
+    UIManager:show(menu)
+    return menu
+end
+
+function App:_shelf(title, items)
+    local ShelfMenu = require("kosu.ui.shelf")
+    local UIManager = require("ui/uimanager")
+    local menu = ShelfMenu:new{
         title = title,
         item_table = items,
         covers_fullscreen = true,
@@ -389,19 +405,152 @@ end
 function App:_store_library(server_id, page, append)
     self.library_cache.servers = self.library_cache.servers or {}
     local previous = self.library_cache.servers[server_id]
-    local mangas = page.mangas
-    if append and previous and previous.mangas then
-        mangas = Library.merge_page(previous.mangas, page.mangas)
-    end
-    self.library_cache.servers[server_id] = {
-        fetched_at = os.time(),
-        categories = page.categories or (previous and previous.categories) or {},
-        mangas = mangas,
-        has_next = page.has_next and true or false,
-        offset = page.offset or 0,
-    }
+    local stored = Library.store_page(previous, page, append, os.time())
+    self.library_cache.servers[server_id] = stored
     self.storage:save_library(self.library_cache)
-    return self.library_cache.servers[server_id]
+    return stored
+end
+
+function App:_store_chapters(server_id, manga_id, chapters)
+    self.library_cache.servers = self.library_cache.servers or {}
+    local previous = self.library_cache.servers[server_id] or { mangas = {} }
+    local stored = Library.store_chapters(previous, manga_id, chapters)
+    self.library_cache.servers[server_id] = stored
+    self.storage:save_library(self.library_cache)
+    return stored
+end
+
+function App:_cover_file(server_id, manga_id)
+    return Paths.find_cover(self.storage.cache_root, server_id, manga_id, Storage.file_ready)
+end
+
+function App:_local_chapters(server, manga_id)
+    if not server or manga_id == nil then
+        return {}
+    end
+    local bucket = self:_cached_library(server.id)
+    local saved = {}
+    if bucket and type(bucket.chapter_lists) == "table" then
+        local list = bucket.chapter_lists[tostring(manga_id)]
+        if type(list) == "table" then
+            saved = list
+        end
+    end
+    local index_path = Paths.chapter_index(self.storage.cache_root, server.id)
+    local indexed = Library.chapters_from_index(index_path and Persist.read(index_path) or nil, manga_id)
+    local scanned = Library.chapters_from_manifests(self:_manifests_on_disk(server.id), manga_id)
+    return Library.merge_chapters(Library.merge_chapters(saved, indexed), scanned)
+end
+
+function App:_manifests_on_disk(server_id)
+    local ok_lfs, lfs = pcall(require, "libs/libkoreader-lfs")
+    if not ok_lfs then
+        return {}
+    end
+    local dir = Paths.pages_dir(self.storage.cache_root, server_id)
+    if not dir or lfs.attributes(dir, "mode") ~= "directory" then
+        return {}
+    end
+    local manifests = {}
+    for entry in lfs.dir(dir) do
+        if entry ~= "." and entry ~= ".." and Paths.safe(entry) then
+            local manifest = self:_manifest(dir .. "/" .. entry)
+            if manifest then
+                manifests[#manifests + 1] = manifest
+            end
+        end
+    end
+    return manifests
+end
+
+function App:_remember_chapter(server_id, manifest, chapter)
+    local entry = Library.index_entry_from_manifest(manifest, chapter)
+    if not entry then
+        return
+    end
+    local path = Paths.chapter_index(self.storage.cache_root, server_id)
+    if not path then
+        return
+    end
+    local parent = Paths.parent(path)
+    if parent then
+        self.storage:ensure_dir(parent)
+    end
+    local doc = Library.add_index_entry(Persist.read(path), entry)
+    Persist.write(path, doc)
+end
+
+function App:_progress_map(server)
+    if not server then
+        return {}
+    end
+    return Progress.chapters(self.progress, server.id)
+end
+
+function App:_server_chapter(server_id, record)
+    if not record then
+        return nil
+    end
+    local bucket = self:_cached_library(server_id)
+    local lists = bucket and bucket.chapter_lists or {}
+    local mangas = bucket and bucket.mangas or {}
+    return Library.server_snapshot(record, lists, mangas)
+end
+
+function App:_progress_hint(server, chapter)
+    if not chapter then
+        return nil
+    end
+    local snap = server and self:_server_chapter(server.id, {
+        chapter_id = chapter.id,
+        page_count = chapter.page_count,
+    }) or nil
+    return Library.apply_server_read(chapter, snap)
+end
+
+function App:_push_dirty()
+    if not self:_is_online() then
+        return 0
+    end
+    local server = Settings.active(self.settings)
+    if not server then
+        return 0, "no_server"
+    end
+    local chapters = Progress.chapters(self.progress, server.id)
+    local pending = Progress.dirty_list(chapters)
+    if #pending == 0 then
+        return 0
+    end
+    local client, client_err, client_detail = self:_client()
+    if not client then
+        return 0, client_err, client_detail
+    end
+    local synced = 0
+    for i = 1, #pending do
+        local record = pending[i]
+        local action, chosen = Progress.reconcile(
+            record,
+            self:_server_chapter(server.id, record),
+            record.manga_id
+        )
+        local key = Paths.safe(record.chapter_id)
+        if action == "adopt" and chosen and key then
+            chapters[key] = chosen
+        elseif action == "push" then
+            local ack, err, detail = client:push_progress(chosen or record)
+            if not ack then
+                self.storage:save_progress(self.progress)
+                return synced, err, detail
+            end
+            Progress.mark_synced(record)
+            if ack.is_read then
+                record.is_read = true
+            end
+            synced = synced + 1
+        end
+    end
+    self.storage:save_progress(self.progress)
+    return synced
 end
 
 function App:open_library()
@@ -475,7 +624,9 @@ function App:_library_more()
         state.categories = stored.categories
         state.has_next = stored.has_next
         state.offline = false
+        state.covers_warmed = false
         self:_render_library()
+        self:_after_library_shown()
     end
     run()
 end
@@ -489,8 +640,175 @@ function App:_show_library(server, bucket, offline)
         offline = offline and true or false,
         category_id = self._library and self._library.category_id or nil,
         menu = self._library and self._library.menu or nil,
+        covers_warmed = false,
     }
     self:_render_library()
+    self:_after_library_shown()
+end
+
+function App:_after_library_shown()
+    local state = self._library
+    if not state or not self:_is_online() then
+        return
+    end
+    local pending = Progress.dirty_list(self:_progress_map(state.server))
+        if #pending > 0 then
+        local _, err, detail = Dialogs.busy(_("Syncing progress…"), function()
+            return self:_push_dirty()
+        end)
+        if err then
+            Dialogs.error(err, detail)
+        end
+        -- Continue's page label is taken from progress, which sync may adopt.
+        if self._library == state then
+            self:_render_library()
+        end
+    end
+    self:_warm_covers()
+end
+
+function App:_warm_covers()
+    local state = self._library
+    if not state or state.covers_warmed or not self:_is_online() then
+        return
+    end
+    state.covers_warmed = true
+    local missing = Library.missing_cover_ids(state.mangas, function(id)
+        return self:_cover_file(state.server.id, id) ~= nil
+    end)
+    if #missing == 0 then
+        return
+    end
+    Dialogs.busy(_("Downloading covers…"), function()
+        local client = self:_client()
+        if not client then
+            return
+        end
+        for i = 1, #state.mangas do
+            local manga = state.mangas[i]
+            if not self:_cover_file(state.server.id, manga.id) then
+                self:_cache_cover(client, manga)
+            end
+        end
+    end)
+    if self._library == state then
+        self:_render_library()
+    end
+end
+
+function App:_sort_label()
+    local sort = self.settings.library and self.settings.library.sort or "title"
+    if sort == "title_desc" then
+        return _("Sort: Title (Z-A)")
+    elseif sort == "unread" then
+        return _("Sort: Unread")
+    elseif sort == "last_read" then
+        return _("Sort: Last read")
+    end
+    return _("Sort: Title")
+end
+
+function App:_cycle_sort()
+    local current = self.settings.library and self.settings.library.sort or "title"
+    self.settings.library = self.settings.library or Settings.library_defaults()
+    self.settings.library.sort = Settings.cycle_library_sort(current)
+    self.storage:save_settings(self.settings)
+    self:_render_library()
+end
+
+function App:_toggle_unread_only()
+    self.settings.library = self.settings.library or Settings.library_defaults()
+    self.settings.library.unread_only = not self.settings.library.unread_only
+    self.storage:save_settings(self.settings)
+    self:_render_library()
+end
+
+function App:_continue_target()
+    local server = Settings.active(self.settings)
+    if not server then
+        return nil
+    end
+    local bucket = self:_cached_library(server.id)
+    local mangas = bucket and bucket.mangas or {}
+    local progress = self:_progress_map(server)
+    local target = Library.continue_target(progress, mangas)
+    if not target or target.chapter_id == nil then
+        return target
+    end
+    local chapters = self:_local_chapters(server, target.manga_id)
+    local view
+    for i = 1, #chapters do
+        if chapters[i].id == target.chapter_id or tostring(chapters[i].id) == tostring(target.chapter_id) then
+            view = self:_progress_hint(server, chapters[i])
+            break
+        end
+    end
+    if not view then
+        view = self:_progress_hint(server, {
+            id = target.chapter_id,
+            last_page_read = target.index or 0,
+            last_read_at = 0,
+            is_read = false,
+        })
+    end
+    local record = progress[tostring(target.chapter_id)]
+    local state = Library.reading_state(view, record)
+    if state.is_read then
+        local nxt = Library.next_unread(chapters, target.chapter_id, progress)
+        if nxt then
+            return {
+                manga_id = target.manga_id,
+                manga_title = target.manga_title,
+                chapter_id = nxt.id,
+                chapter_title = Library.chapter_label(nxt),
+                index = 0,
+                source = target.source,
+            }
+        end
+    elseif record and not record.is_read then
+        -- A saved chapter row can be newer than the library summary. Stay on
+        -- this chapter and use that page. A jump to the next unread stays at 0.
+        target.index = state.index
+    end
+    return target
+end
+
+function App:_open_continue(target)
+    if not target or not target.chapter_id then
+        Dialogs.error("no_progress")
+        return
+    end
+    local server = Settings.active(self.settings)
+    if not server then
+        Dialogs.error("no_server")
+        return
+    end
+    local manga = {
+        id = target.manga_id,
+        title = target.manga_title or _("Manga"),
+    }
+    local chapters = self:_local_chapters(server, manga.id)
+    local chapter
+    for i = 1, #chapters do
+        if chapters[i].id == target.chapter_id then
+            chapter = chapters[i]
+            break
+        end
+    end
+    if not chapter then
+        chapter = {
+            id = target.chapter_id,
+            manga_id = target.manga_id,
+            name = target.chapter_title or "",
+            last_page_read = target.index or 0,
+            last_read_at = 0,
+            is_read = false,
+        }
+        chapters = Library.merge_chapters(chapters, { chapter })
+    end
+    self:open_chapter(manga, chapter, chapters, {
+        start_index = target.index,
+    })
 end
 
 function App:_category_name(category_id)
@@ -505,34 +823,88 @@ end
 
 function App:_render_library()
     local state = self._library
-    local shown = Library.filter_category(state.mangas, state.category_id)
-    local items = {
-        {
-            text = state.category_id and Dialogs.template(_("Category: %1"), self:_category_name(state.category_id)) or _("Category: All"),
+    local progress = self:_progress_map(state.server)
+    local lists = {}
+    local bucket = self:_cached_library(state.server.id)
+    if bucket and type(bucket.chapter_lists) == "table" then
+        lists = bucket.chapter_lists
+    end
+    local view = self.settings.library or Settings.library_defaults()
+    local shown = Library.prepare_shelf(state.mangas, {
+        category_id = state.category_id,
+        unread_only = view.unread_only and true or false,
+        sort = view.sort,
+        progress = progress,
+        chapters_for = function(manga_id)
+            return lists[tostring(manga_id)]
+        end,
+    })
+    local rows = Library.decorate_covers(shown, function(manga_id)
+        return self:_cover_file(state.server.id, manga_id)
+    end)
+    local items = {}
+    local continue = self:_continue_target()
+    if continue then
+        items[#items + 1] = {
+            text = Dialogs.template(_("Continue: %1"), continue.manga_title or _("Manga")),
+            mandatory = Dialogs.template(_("p.%1"), (continue.index or 0) + 1),
             callback = function()
-                self:_pick_category()
+                self:_open_continue(continue)
             end,
-        },
-        {
-            text = _("Refresh library"),
-            callback = function()
-                self:_refresh_library()
-            end,
-        },
+        }
+    end
+    items[#items + 1] = {
+        text = self:_sort_label(),
+        callback = function()
+            self:_cycle_sort()
+        end,
     }
-    for i = 1, #shown do
-        local manga = shown[i]
+    items[#items + 1] = {
+        text = view.unread_only and _("Unread only") or _("All titles"),
+        mandatory = view.unread_only and _("On") or _("Off"),
+        callback = function()
+            self:_toggle_unread_only()
+        end,
+    }
+    items[#items + 1] = {
+        text = state.category_id and Dialogs.template(_("Category: %1"), self:_category_name(state.category_id)) or _("Category: All"),
+        callback = function()
+            self:_pick_category()
+        end,
+    }
+    items[#items + 1] = {
+        text = _("Refresh library"),
+        callback = function()
+            self:_refresh_library()
+        end,
+    }
+    for i = 1, #rows do
+        local manga = rows[i].manga
         items[#items + 1] = {
             text = manga.title,
+            cover_file = rows[i].cover_file,
             mandatory = manga.unread and manga.unread > 0 and tostring(manga.unread) or nil,
             callback = function()
                 self:open_manga(manga)
             end,
+            hold_callback = function()
+                self:_manga_actions(manga)
+            end,
         }
     end
     if #shown == 0 then
+        local empty
+        if view.unread_only and state.category_id then
+            empty = _("No unread manga in this category.")
+        elseif view.unread_only then
+            empty = _("No unread manga.")
+        elseif state.offline then
+            empty = _("No saved manga in this category.")
+        else
+            empty = _("No manga in the library yet.")
+        end
         items[#items + 1] = {
-            text = state.offline and _("No saved manga in this category.") or _("No manga in the library yet."),
+            text = empty,
             callback = function() end,
         }
     end
@@ -545,7 +917,11 @@ function App:_render_library()
         }
     end
     local title = state.offline and _("Library (saved)") or _("Library")
-    state.menu = self:_replace_menu(state.menu, title, items)
+    if state.menu and state.menu.switchItemTable then
+        state.menu = self:_replace_menu(state.menu, title, items)
+    else
+        state.menu = self:_shelf(title, items)
+    end
 end
 
 function App:_pick_category()
@@ -624,6 +1000,26 @@ function App:_cache_cover(client, manga)
 end
 
 function App:open_manga(manga)
+    local server = Settings.active(self.settings)
+    if not server then
+        Dialogs.error("no_server")
+        return
+    end
+    self._chapters_menu = nil
+    self._chapter_manga = manga
+    local chapters = self:_local_chapters(server, manga.id)
+    if #chapters > 0 then
+        self:_show_chapters(manga, chapters)
+        return
+    end
+    if not self:_is_online() then
+        Dialogs.error("not_cached_title")
+        return
+    end
+    self:_load_chapters(manga)
+end
+
+function App:_load_chapters(manga, on_done)
     local function run()
         if not self:_online(run) then
             return
@@ -646,23 +1042,85 @@ function App:open_manga(manga)
             end
             return found, found_err, found_detail
         end)
+        local server = Settings.active(self.settings)
         if not listing then
+            local saved = server and self:_local_chapters(server, manga.id) or {}
+            if #saved > 0 then
+                self:_show_chapters(manga, saved)
+                if on_done then
+                    on_done(saved)
+                end
+                return
+            end
             Dialogs.error(err, detail)
             return
         end
         if listing.manga and listing.manga.title and listing.manga.title ~= "" then
             manga.title = listing.manga.title
         end
+        if server then
+            self:_store_chapters(server.id, manga.id, listing.chapters)
+        end
         self:_show_chapters(manga, listing.chapters)
+        if on_done then
+            on_done(listing.chapters)
+        end
     end
     run()
+end
+
+function App:_chapter_saved(server, chapter)
+    if not server or not chapter then
+        return false
+    end
+    local dir = Paths.chapter_dir(self.storage.cache_root, server.id, chapter.id)
+    if not dir then
+        return false
+    end
+    local manifest = self:_manifest(dir)
+    if not manifest then
+        return false
+    end
+    return Precache.is_complete(manifest, function(index)
+        local entry = manifest.pages[index + 1]
+        return entry and entry.file and Storage.file_ready(dir .. "/" .. entry.file)
+    end)
 end
 
 function App:_show_chapters(manga, chapters)
     local ordered = Library.sort_chapters(chapters, self.settings.reader.chapter_order)
     local server = Settings.active(self.settings)
+    local progress = self:_progress_map(server)
+    local shown = {}
+    for i = 1, #ordered do
+        shown[i] = self:_progress_hint(server, ordered[i])
+    end
     local items = {}
-    local cover = server and Paths.find_cover(self.storage.cache_root, server.id, manga.id, Storage.file_ready)
+    local resume = Library.resume_for_manga(shown, progress)
+    if resume then
+        items[#items + 1] = {
+            text = _("Continue"),
+            mandatory = Dialogs.template(_("p.%1"), resume.index + 1),
+            callback = function()
+                self:open_chapter(manga, resume.chapter, chapters, {
+                    start_index = resume.index,
+                })
+            end,
+        }
+    end
+    items[#items + 1] = {
+        text = _("Save for offline"),
+        callback = function()
+            self:_precache_dialog(manga, chapters)
+        end,
+    }
+    items[#items + 1] = {
+        text = _("Refresh chapters"),
+        callback = function()
+            self:_load_chapters(manga)
+        end,
+    }
+    local cover = server and self:_cover_file(server.id, manga.id)
     if cover then
         items[#items + 1] = {
             text = _("View cover"),
@@ -679,19 +1137,38 @@ function App:_show_chapters(manga, chapters)
     end
     for i = 1, #ordered do
         local chapter = ordered[i]
-        local mark = chapter.is_read and _("Read") or nil
-        if not mark and chapter.last_page_read and chapter.last_page_read > 0 then
+        local view = shown[i]
+        local record = progress[tostring(chapter.id)]
+        local badge = Library.chapter_badge(view, record)
+        local mark
+        if badge == "read" then
+            mark = _("Read")
+        elseif badge == "started" then
             mark = _("Started")
+        end
+        if server and self:_chapter_saved(server, chapter) then
+            mark = mark and (mark .. " · " .. _("Saved")) or _("Saved")
         end
         items[#items + 1] = {
             text = Library.chapter_label(chapter),
             mandatory = mark,
             callback = function()
-                self:open_chapter(manga, chapter, chapters)
+                local state = Library.reading_state(view, self:_progress_map(server)[tostring(chapter.id)])
+                self:open_chapter(manga, chapter, chapters, {
+                    start_index = state.index,
+                })
+            end,
+            hold_callback = function()
+                self:_precache_chapters(manga, { chapter })
             end,
         }
     end
-    self:_menu(manga.title or _("Chapters"), items)
+    local title = manga.title or _("Chapters")
+    if self._chapters_menu and self._chapters_menu.switchItemTable then
+        self._chapters_menu = self:_replace_menu(self._chapters_menu, title, items)
+    else
+        self._chapters_menu = self:_shelf(title, items)
+    end
 end
 
 function App:_show_local_image(path, title)
@@ -738,10 +1215,16 @@ function App:_write_manifest(dir, previous, opened, manga, chapter)
         manga_id = (manga and manga.id) or opened.manga_id,
         manga_title = manga and manga.title or nil,
         chapter_title = Library.chapter_label(chapter),
+        chapter_number = chapter and chapter.chapter_number or nil,
+        source_order = chapter and chapter.source_order or nil,
         page_count = opened.page_count,
         pages = pages,
     }
     Persist.write(Paths.manifest(dir), manifest)
+    local server = Settings.active(self.settings)
+    if server then
+        self:_remember_chapter(server.id, manifest, chapter)
+    end
     return manifest
 end
 
@@ -806,17 +1289,35 @@ function App:_push_one(record)
     if not record or not Progress.is_dirty(record) or not self:_is_online() then
         return
     end
+    local server = Settings.active(self.settings)
+    local action, chosen = Progress.reconcile(
+        record,
+        server and self:_server_chapter(server.id, record) or nil,
+        record.manga_id
+    )
+    if action == "adopt" and chosen and server then
+        local key = Paths.safe(record.chapter_id)
+        if key then
+            Progress.chapters(self.progress, server.id)[key] = chosen
+            self.storage:save_progress(self.progress)
+        end
+        return
+    end
+    if action ~= "push" then
+        return
+    end
     local client = self:_client()
     if not client then
         return
     end
-    local ack = client:push_progress(record)
+    local payload = chosen or record
+    local ack = client:push_progress(payload)
     if not ack then
         return
     end
-    Progress.mark_synced(record)
+    Progress.mark_synced(payload)
     if ack.is_read then
-        record.is_read = true
+        payload.is_read = true
     end
     self.storage:save_progress(self.progress)
 end
@@ -898,7 +1399,8 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
     UIManager:show(reader)
 end
 
-function App:open_chapter(manga, chapter, chapters)
+function App:open_chapter(manga, chapter, chapters, opts)
+    opts = opts or {}
     local server = Settings.active(self.settings)
     if not server then
         Dialogs.error("no_server")
@@ -912,7 +1414,7 @@ function App:open_chapter(manga, chapter, chapters)
     self.storage:ensure_dir(dir)
     local manifest = self:_manifest(dir)
 
-    local function show(pages, progress_hint, source_manifest)
+    local function show(pages, progress_hint, source_manifest, trust_start)
         local key = Paths.safe(chapter.id)
         local chapters_map = Progress.chapters(self.progress, server.id)
         local local_record = key and chapters_map[key] or nil
@@ -924,13 +1426,27 @@ function App:open_chapter(manga, chapter, chapters)
             Dialogs.error("no_pages")
             return
         end
+        local prefer_index = nil
+        if trust_start then
+            prefer_index = opts.start_index
+        end
+        -- An explicit page is the continue choice. Drop it when this device
+        -- already has a page and the server read is strictly newer, so the
+        -- session follows the merged page instead of re-saving the old one.
+        if prefer_index ~= nil and type(local_record) == "table" and progress_hint then
+            local server_time = tonumber(progress_hint.last_read_at or progress_hint.lastReadAt) or 0
+            local local_time = tonumber(local_record.updated_at) or 0
+            if server_time > local_time then
+                prefer_index = nil
+            end
+        end
         local session = Session.new({
             chapter_id = chapter.id,
             manga_id = (manga and manga.id) or chapter.manga_id,
             manga_title = (manga and manga.title) or (merged and merged.manga_title),
             chapter_title = (merged and merged.chapter_title) or Library.chapter_label(chapter),
             pages = pages,
-            index = merged and merged.last_page_read or 0,
+            index = Library.session_index(prefer_index, merged, #pages),
         })
         if merged and key then
             merged.chapter_id = chapter.id
@@ -961,14 +1477,14 @@ function App:open_chapter(manga, chapter, chapters)
     end
 
     local function from_manifest()
-        if not manifest or not manifest.pages or #manifest.pages == 0 then
+        if not Library.has_manifest(manifest) then
             return false
         end
         local pages = {}
         for i = 1, #manifest.pages do
             pages[i] = manifest.pages[i].url
         end
-        show(pages, nil, manifest)
+        show(pages, self:_progress_hint(server, chapter), manifest, true)
         return true
     end
 
@@ -991,11 +1507,16 @@ function App:open_chapter(manga, chapter, chapters)
             return
         end
         manifest = self:_write_manifest(dir, manifest, opened, manga, chapter)
-        show(opened.pages, opened.server_progress, manifest)
+        show(opened.pages, opened.server_progress, manifest, false)
     end
 
-    if manifest and manifest.pages and #manifest.pages > 0 and not self:_is_online() then
+    local plan = Library.open_plan(Library.has_manifest(manifest), self:_is_online())
+    if plan == "cache" then
         from_manifest()
+        return
+    end
+    if plan == "unavailable" then
+        Dialogs.error("not_cached")
         return
     end
     if not self:_online(online) then
@@ -1004,45 +1525,277 @@ function App:open_chapter(manga, chapter, chapters)
     online()
 end
 
+function App:_chapters_for_precache(chapters)
+    local server = Settings.active(self.settings)
+    local progress = self:_progress_map(server)
+    local copy = {}
+    for i = 1, #(chapters or {}) do
+        local chapter = chapters[i]
+        local record = progress[tostring(chapter.id)]
+        local state = Library.reading_state(self:_progress_hint(server, chapter), record)
+        local clone = {}
+        for key, value in pairs(chapter) do
+            clone[key] = value
+        end
+        clone.is_read = state.is_read
+        copy[i] = clone
+    end
+    return copy
+end
+
+function App:_report_failure(failed)
+    if type(failed) ~= "string" or failed == "" then
+        Dialogs.error("network")
+        return
+    end
+    if failed:find(" ", 1, true) then
+        Dialogs.message(failed)
+        return
+    end
+    Dialogs.error(failed)
+end
+
+function App:_precache_chapters(manga, chapters)
+    if not chapters or #chapters == 0 then
+        Dialogs.message(_("Select at least one chapter."))
+        return
+    end
+    local function run()
+        if not self:_online(run) then
+            return
+        end
+        local server = Settings.active(self.settings)
+        if not server then
+            Dialogs.error("no_server")
+            return
+        end
+        local failed
+        local saved = Dialogs.busy(_("Saving for offline…"), function()
+            local client, err = self:_client()
+            if not client then
+                failed = err or "no_server"
+                return 0
+            end
+            for i = 1, #chapters do
+                local chapter = chapters[i]
+                local dir, dir_err = Paths.chapter_dir(self.storage.cache_root, server.id, chapter.id)
+                if not dir then
+                    failed = dir_err
+                    return i - 1
+                end
+                self.storage:ensure_dir(dir)
+                local manifest = self:_manifest(dir)
+                if not Library.has_manifest(manifest) then
+                    local opened, open_err = client:open_chapter(chapter.id)
+                    if not opened or not opened.pages or #opened.pages == 0 then
+                        failed = open_err or "no_pages"
+                        return i - 1
+                    end
+                    manifest = self:_write_manifest(dir, manifest, opened, manga, chapter)
+                end
+                local missing = Precache.missing_page_indexes(#manifest.pages, function(index)
+                    local entry = manifest.pages[index + 1]
+                    return entry and entry.file and Storage.file_ready(dir .. "/" .. entry.file)
+                end)
+                for j = 1, #missing do
+                    local path, page_err = self:_ensure_page(server, dir, manifest, missing[j])
+                    if not path then
+                        failed = page_err or "missing_page"
+                        return i - 1
+                    end
+                end
+            end
+            return #chapters
+        end)
+        if failed then
+            self:_report_failure(failed)
+            return
+        end
+        Dialogs.message(Dialogs.template(_("Saved %1 chapter(s) on this device."), saved or 0))
+        if self._chapter_manga and manga and self._chapter_manga.id == manga.id then
+            local fresh = self:_local_chapters(server, manga.id)
+            if #fresh > 0 then
+                self:_show_chapters(manga, fresh)
+            end
+        end
+    end
+    run()
+end
+
+function App:_precache_picker(manga, chapters)
+    local selected = {}
+    local ordered = Library.sort_chapters(chapters, self.settings.reader.chapter_order)
+    local function selected_count()
+        local count = 0
+        for _, picked in pairs(selected) do
+            if picked then
+                count = count + 1
+            end
+        end
+        return count
+    end
+    local function render()
+        local items = {
+            {
+                text = _("Download selected"),
+                mandatory = tostring(selected_count()),
+                callback = function()
+                    local chosen = Precache.select(ordered, {
+                        mode = "selected",
+                        ids = selected,
+                    })
+                    self:_precache_chapters(manga, chosen)
+                end,
+            },
+        }
+        for i = 1, #ordered do
+            local chapter = ordered[i]
+            items[#items + 1] = {
+                text = Library.chapter_label(chapter),
+                mandatory = selected[chapter.id] and _("Selected") or nil,
+                callback = function()
+                    if selected[chapter.id] then
+                        selected[chapter.id] = nil
+                    else
+                        selected[chapter.id] = true
+                    end
+                    render()
+                end,
+            }
+        end
+        local title = _("Save for offline")
+        if self._precache_menu and self._precache_menu.switchItemTable then
+            self._precache_menu = self:_replace_menu(self._precache_menu, title, items)
+        else
+            self._precache_menu = self:_shelf(title, items)
+        end
+    end
+    render()
+end
+
+function App:_precache_dialog(manga, chapters)
+    local annotated = self:_chapters_for_precache(chapters)
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local UIManager = require("ui/uimanager")
+    local dialog
+    local function close()
+        UIManager:close(dialog)
+    end
+    dialog = ButtonDialog:new{
+        title = _("Save for offline"),
+        buttons = {
+            {{
+                text = _("All chapters"),
+                callback = function()
+                    close()
+                    self:_precache_chapters(manga, Precache.select(annotated, { mode = "all" }))
+                end,
+            }},
+            {{
+                text = _("Unread chapters"),
+                callback = function()
+                    close()
+                    local chosen = Precache.select(annotated, { mode = "unread" })
+                    self:_precache_chapters(manga, chosen)
+                end,
+            }},
+            {{
+                text = _("Choose chapters"),
+                callback = function()
+                    close()
+                    self._precache_menu = nil
+                    self:_precache_picker(manga, annotated)
+                end,
+            }},
+            {{
+                text = _("Cancel"),
+                callback = close,
+            }},
+        },
+    }
+    UIManager:show(dialog)
+end
+
+function App:_manga_actions(manga)
+    local server = Settings.active(self.settings)
+    if not server then
+        Dialogs.error("no_server")
+        return
+    end
+    local function show(chapters)
+        local annotated = {}
+        for i = 1, #(chapters or {}) do
+            annotated[i] = self:_progress_hint(server, chapters[i])
+        end
+        local resume = Library.resume_for_manga(annotated, self:_progress_map(server))
+        local ButtonDialog = require("ui/widget/buttondialog")
+        local UIManager = require("ui/uimanager")
+        local dialog
+        local buttons = {}
+        local function row(text, callback)
+            buttons[#buttons + 1] = {{
+                text = text,
+                callback = function()
+                    UIManager:close(dialog)
+                    callback()
+                end,
+            }}
+        end
+        row(_("Open chapters"), function()
+            self._chapters_menu = nil
+            self._chapter_manga = manga
+            if chapters and #chapters > 0 then
+                self:_show_chapters(manga, chapters)
+            else
+                self:open_manga(manga)
+            end
+        end)
+        if resume then
+            row(Dialogs.template(_("Continue from p.%1"), resume.index + 1), function()
+                self:open_chapter(manga, resume.chapter, chapters, {
+                    start_index = resume.index,
+                })
+            end)
+        end
+        row(_("Save unread for offline"), function()
+            local annotated = self:_chapters_for_precache(chapters)
+            self:_precache_chapters(manga, Precache.select(annotated, { mode = "unread" }))
+        end)
+        row(_("Save all for offline"), function()
+            self:_precache_chapters(manga, Precache.select(chapters, { mode = "all" }))
+        end)
+        dialog = ButtonDialog:new{
+            title = manga.title or _("Manga"),
+            buttons = buttons,
+        }
+        UIManager:show(dialog)
+    end
+    local chapters = self:_local_chapters(server, manga.id)
+    if #chapters > 0 then
+        show(chapters)
+        return
+    end
+    self:_load_chapters(manga, show)
+end
+
 function App:continue_reading()
     local server = Settings.active(self.settings)
     if not server then
         Dialogs.error("no_server")
         return
     end
-    local record = Progress.continue_from(Progress.chapters(self.progress, server.id))
-    if not record then
-        Dialogs.error("no_progress")
-        return
-    end
-    local manga = {
-        id = record.manga_id,
-        title = record.manga_title or _("Manga"),
-    }
-    local chapter = {
-        id = record.chapter_id,
-        manga_id = record.manga_id,
-        name = record.chapter_title or "",
-    }
-    if self:_is_online() and record.manga_id then
-        local client = self:_client()
-        local listing = client and client:chapters(record.manga_id)
-        if listing and listing.chapters and #listing.chapters > 0 then
-            local match = chapter
-            for i = 1, #listing.chapters do
-                if listing.chapters[i].id == record.chapter_id then
-                    match = listing.chapters[i]
-                    break
-                end
+    if self:_is_online() then
+        local pending = Progress.dirty_list(self:_progress_map(server))
+        if #pending > 0 then
+            local _, err, detail = Dialogs.busy(_("Syncing progress…"), function()
+                return self:_push_dirty()
+            end)
+            if err then
+                Dialogs.error(err, detail)
             end
-            if listing.manga and listing.manga.title and listing.manga.title ~= "" then
-                manga.title = listing.manga.title
-            end
-            self:open_chapter(manga, match, listing.chapters)
-            return
         end
     end
-    self:open_chapter(manga, chapter, { chapter })
+    self:_open_continue(self:_continue_target())
 end
 
 function App:sync_progress()
@@ -1060,34 +1813,18 @@ function App:sync_progress()
             Dialogs.message(_("Reading progress is already saved on the server."))
             return
         end
-        local failed_code, failed_detail
-        local synced = Dialogs.busy(_("Syncing progress…"), function()
-            local client, err, detail = self:_client()
-            if not client then
-                failed_code, failed_detail = err, detail
-                return 0
-            end
-            local count = 0
-            for i = 1, #list do
-                local ack, push_err, push_detail = client:push_progress(list[i])
-                if not ack then
-                    failed_code, failed_detail = push_err, push_detail
-                    break
-                end
-                Progress.mark_synced(list[i])
-                if ack.is_read then
-                    list[i].is_read = true
-                end
-                count = count + 1
-            end
-            self.storage:save_progress(self.progress)
-            return count
+        local synced, err, detail = Dialogs.busy(_("Syncing progress…"), function()
+            return self:_push_dirty()
         end)
-        if failed_code then
-            Dialogs.error(failed_code, failed_detail)
+        if err then
+            Dialogs.error(err, detail)
             return
         end
-        Dialogs.message(Dialogs.template(_("Synced %1 chapter(s)."), synced or 0))
+        if (synced or 0) == 0 then
+            Dialogs.message(_("Reading progress is already saved on the server."))
+            return
+        end
+        Dialogs.message(Dialogs.template(_("Synced %1 chapter(s)."), synced))
     end
     run()
 end

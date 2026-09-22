@@ -49,8 +49,8 @@ query KosuLibrary($first: Int!, $offset: Int!) {
       status
       unreadCount
       categories { nodes { id } }
-      lastReadChapter { id chapterNumber lastPageRead }
-      firstUnreadChapter { id chapterNumber }
+      lastReadChapter { id name chapterNumber lastPageRead lastReadAt isRead }
+      firstUnreadChapter { id name chapterNumber }
     }
     pageInfo { hasNextPage }
     totalCount

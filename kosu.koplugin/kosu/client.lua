@@ -75,7 +75,14 @@ local function map_manga(node)
         unread = tonumber(node.unreadCount) or 0,
         category_ids = category_ids,
         last_read_chapter_id = last_read and last_read.id or nil,
+        last_read_page = last_read and (tonumber(last_read.lastPageRead) or 0) or nil,
+        last_read_at = last_read and (tonumber(last_read.lastReadAt) or 0) or nil,
+        last_read_finished = last_read and last_read.isRead and true or false,
+        last_read_name = last_read and (last_read.name or "") or nil,
+        last_read_number = last_read and tonumber(last_read.chapterNumber) or nil,
         first_unread_chapter_id = first_unread and first_unread.id or nil,
+        first_unread_name = first_unread and (first_unread.name or "") or nil,
+        first_unread_number = first_unread and tonumber(first_unread.chapterNumber) or nil,
     }
 end
 
