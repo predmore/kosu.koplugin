@@ -95,7 +95,7 @@ Files:
 <koreader>/cache/kosu/native/<server>/<chapter>/...
 ```
 
-Page filenames are 0-based, same as `lastPageRead`. The manifest remembers each page URL and the local filename. If the file is already there, the pager does not touch the network, including when wifi is off. A library row opens that chapter from the manifest with no page-list request; only missing pages are streamed. The shelf remembers sort and an unread-only filter, draws a cover thumbnail when the file is already cached (and downloads missing ones when the library is shown), and can save a manga, its unread chapters, or a chosen set into this same page cache. "Delete downloaded pages and covers" removes `cache/kosu` and leaves progress in the settings directory.
+Page filenames are 0-based, same as `lastPageRead`. The manifest remembers each page URL and the local filename. If the file is already there, the pager does not touch the network, including when wifi is off. Opening a chapter downloads the page on screen, then prefetches the next few. The rest of the chapter stays on the server until those pages are shown. A saved chapter opens from its manifest with no page-list request; only missing pages are streamed. The library is a cover grid grouped by category (server order). A title in more than one category appears in each section, and titles with no category sit under Uncategorized. Sort, the unread-only filter, and the category filter still apply. A letter tile stands in until the cover file is downloaded. The shelf can save a manga, its unread chapters, or a chosen set into this same page cache. "Delete downloaded pages and covers" removes `cache/kosu` and leaves progress in the settings directory.
 
 Progress conflicts use timestamps. The newer side wins. A local page that has not been pushed is kept when the server clock is not strictly later, and that page is uploaded the next time the server is reachable (opening the library or Continue, closing a chapter, or Sync progress). Once either side has marked a chapter read, paging backward does not clear that flag. The page on screen is recorded as soon as it is shown, including while offline, so Continue opens that page rather than the start of the chapter.
 
@@ -114,6 +114,5 @@ The menu and pager need a device or a KOReader checkout. They are not exercised 
 ## Not in this scaffold
 
 - Browsing Suwayomi sources and extensions (the library is the shelf).
-- A mosaic cover grid. The shelf is a list: each row draws the cached thumbnail when the file exists, and stays text when it does not. A grid can sit on the same `covers/` files later.
 - Packing a finished chapter and opening it with `ReaderUI`. The `cache/kosu/native/<server>/<chapter>/` path and the `onPageUpdate` hook are the seam. ReaderUI still cannot show a chapter whose files are arriving mid-read, so the streaming pager stays the reader.
 - WebSocket subscriptions for library updates.

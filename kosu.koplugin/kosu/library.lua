@@ -304,6 +304,199 @@ function Library.prepare_shelf(mangas, opts)
     return Library.sort_mangas(filtered, opts.sort, opts.progress)
 end
 
+-- Sections follow the server category order. A title in several categories
+-- is listed in each one. Titles that match no category are last, with no name.
+function Library.group_by_category(mangas, categories)
+    mangas = mangas or {}
+    local ordered = {}
+    for i = 1, #(categories or {}) do
+        ordered[i] = categories[i]
+    end
+    table.sort(ordered, function(left, right)
+        local left_order = tonumber(left.order) or 0
+        local right_order = tonumber(right.order) or 0
+        if left_order ~= right_order then
+            return left_order < right_order
+        end
+        local left_name = type(left.name) == "string" and left.name:lower() or ""
+        local right_name = type(right.name) == "string" and right.name:lower() or ""
+        if left_name ~= right_name then
+            return left_name < right_name
+        end
+        return (tonumber(left.id) or 0) < (tonumber(right.id) or 0)
+    end)
+    local sections = {}
+    local seen = {}
+    for i = 1, #ordered do
+        local category = ordered[i]
+        if category.id ~= nil then
+            local members = Library.filter_category(mangas, category.id)
+            if #members > 0 then
+                sections[#sections + 1] = {
+                    id = category.id,
+                    name = category.name or "",
+                    mangas = members,
+                }
+                for j = 1, #members do
+                    seen[members[j]] = true
+                end
+            end
+        end
+    end
+    local loose = {}
+    for i = 1, #mangas do
+        if not seen[mangas[i]] then
+            loose[#loose + 1] = mangas[i]
+        end
+    end
+    if #loose > 0 then
+        sections[#sections + 1] = {
+            id = nil,
+            name = nil,
+            mangas = loose,
+        }
+    end
+    return sections
+end
+
+function Library.grid_columns(width)
+    width = tonumber(width) or 0
+    if width >= 1400 then
+        return 5
+    elseif width >= 1100 then
+        return 4
+    elseif width >= 760 then
+        return 3
+    end
+    return 2
+end
+
+-- Cover cells stay portrait. When the screen is tall enough, the image is
+-- capped so one category header and two cover rows fit in `available`.
+function Library.grid_metrics(width, available, opts)
+    opts = opts or {}
+    local columns = tonumber(opts.columns) or Library.grid_columns(width)
+    if columns < 1 then
+        columns = 1
+    end
+    local pad = tonumber(opts.pad) or 8
+    local gap = tonumber(opts.gap) or 8
+    local title_h = tonumber(opts.title_h) or 36
+    local header_h = tonumber(opts.header_h) or 32
+    local text_h = tonumber(opts.text_h) or 46
+    if title_h < 1 then
+        title_h = 1
+    end
+    if header_h < 1 then
+        header_h = 1
+    end
+    if text_h < 1 then
+        text_h = 1
+    end
+    width = tonumber(width) or 0
+    if width < 1 then
+        width = 1
+    end
+    available = tonumber(available) or 0
+    local inner = width - pad * 2
+    if inner < columns then
+        inner = columns
+    end
+    local cell_w = math.floor((inner - gap * (columns - 1)) / columns)
+    if cell_w < 1 then
+        cell_w = 1
+    end
+    local image_h = math.floor(cell_w * 3 / 2)
+    if image_h < 1 then
+        image_h = 1
+    end
+    if available > 0 then
+        local budget = available - header_h
+        local max_image = math.floor(budget / 2 - title_h - gap)
+        if max_image >= 48 and image_h > max_image then
+            image_h = max_image
+        end
+    end
+    return {
+        columns = columns,
+        cell_w = cell_w,
+        image_h = image_h,
+        row_h = image_h + title_h + gap,
+        header_h = header_h,
+        text_h = text_h,
+        pad = pad,
+        gap = gap,
+        title_h = title_h,
+    }
+end
+
+-- Flatten category sections into header rows and cover rows of `columns`.
+function Library.cover_rows(sections, columns)
+    columns = tonumber(columns) or 2
+    if columns < 1 then
+        columns = 1
+    end
+    local rows = {}
+    for i = 1, #(sections or {}) do
+        local section = sections[i]
+        local mangas = section.mangas or {}
+        if #mangas > 0 then
+            rows[#rows + 1] = {
+                kind = "header",
+                category_id = section.id,
+                text = section.name,
+            }
+            local start = 1
+            while start <= #mangas do
+                local tiles = {}
+                local last = math.min(#mangas, start + columns - 1)
+                for n = start, last do
+                    tiles[#tiles + 1] = mangas[n]
+                end
+                rows[#rows + 1] = {
+                    kind = "covers",
+                    tiles = tiles,
+                }
+                start = last + 1
+            end
+        end
+    end
+    return rows
+end
+
+-- Pack row heights into pages. A row taller than the page still occupies
+-- one page so it is not dropped.
+function Library.pack_pages(heights, available)
+    available = tonumber(available) or 0
+    if available < 1 then
+        available = 1
+    end
+    local pages = {}
+    local page = {}
+    local used = 0
+    for i = 1, #(heights or {}) do
+        local height = tonumber(heights[i]) or 0
+        if height < 1 then
+            height = 1
+        end
+        if #page > 0 and used + height > available then
+            pages[#pages + 1] = page
+            page = { i }
+            used = height
+        else
+            page[#page + 1] = i
+            used = used + height
+        end
+    end
+    if #page > 0 then
+        pages[#pages + 1] = page
+    end
+    if #pages == 0 then
+        pages[1] = {}
+    end
+    return pages
+end
+
 function Library.decorate_covers(mangas, cover_for)
     local rows = {}
     for i = 1, #(mangas or {}) do

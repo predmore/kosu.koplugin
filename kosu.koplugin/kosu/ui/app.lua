@@ -80,7 +80,14 @@ function App:_menu(title, items)
     return menu
 end
 
-function App:_shelf(title, items)
+function App:_cover_columns()
+    local Device = require("device")
+    local width = Device.screen:getWidth()
+    return Library.grid_columns(width)
+end
+
+function App:_shelf(title, items, opts)
+    opts = opts or {}
     local ShelfMenu = require("kosu.ui.shelf")
     local UIManager = require("ui/uimanager")
     local menu = ShelfMenu:new{
@@ -90,6 +97,8 @@ function App:_shelf(title, items)
         is_popout = false,
         is_borderless = true,
         title_bar_fm_style = true,
+        cover_grid = opts.cover_grid and true or false,
+        grid_columns = opts.grid_columns,
     }
     UIManager:show(menu)
     return menu
@@ -945,9 +954,6 @@ function App:_render_library()
             return lists[tostring(manga_id)]
         end,
     })
-    local rows = Library.decorate_covers(shown, function(manga_id)
-        return self:_cover_file(state.server.id, manga_id)
-    end)
     local items = {}
     local continue = self:_continue_target()
     if continue then
@@ -984,19 +990,42 @@ function App:_render_library()
             self:_refresh_library()
         end,
     }
-    for i = 1, #rows do
-        local manga = rows[i].manga
-        items[#items + 1] = {
-            text = manga.title,
-            cover_file = rows[i].cover_file,
-            mandatory = manga.unread and manga.unread > 0 and tostring(manga.unread) or nil,
-            callback = function()
-                self:open_manga(manga)
-            end,
-            hold_callback = function()
-                self:_manga_actions(manga)
-            end,
+    local sections = Library.group_by_category(shown, state.categories)
+    local display = {}
+    for s = 1, #sections do
+        local section = sections[s]
+        local label = section.name
+        if type(label) ~= "string" or label == "" then
+            label = _("Uncategorized")
+        end
+        local decorated = Library.decorate_covers(section.mangas, function(manga_id)
+            return self:_cover_file(state.server.id, manga_id)
+        end)
+        local tiles = {}
+        for i = 1, #decorated do
+            local manga = decorated[i].manga
+            tiles[i] = {
+                text = manga.title,
+                cover_file = decorated[i].cover_file,
+                mandatory = manga.unread and manga.unread > 0 and tostring(manga.unread) or nil,
+                callback = function()
+                    self:open_manga(manga)
+                end,
+                hold_callback = function()
+                    self:_manga_actions(manga)
+                end,
+            }
+        end
+        display[s] = {
+            id = section.id,
+            name = label,
+            mangas = tiles,
         }
+    end
+    local columns = self:_cover_columns()
+    local grid = Library.cover_rows(display, columns)
+    for i = 1, #grid do
+        items[#items + 1] = grid[i]
     end
     if #shown == 0 then
         local empty
@@ -1024,9 +1053,14 @@ function App:_render_library()
     end
     local title = state.offline and _("Library (saved)") or _("Library")
     if state.menu and state.menu.switchItemTable then
+        state.menu.cover_grid = true
+        state.menu.grid_columns = columns
         state.menu = self:_replace_menu(state.menu, title, items)
     else
-        state.menu = self:_shelf(title, items)
+        state.menu = self:_shelf(title, items, {
+            cover_grid = true,
+            grid_columns = columns,
+        })
     end
 end
 
@@ -1566,6 +1600,9 @@ function App:open_chapter(manga, chapter, chapters, opts)
             chapters_map[key] = merged
             self.storage:save_progress(self.progress)
         end
+        -- Only the page that will be on screen is fetched before the pager
+        -- opens. Later pages stream as they are shown, and the next few are
+        -- prefetched. The rest of the chapter stays on the server.
         local entry = source_manifest.pages[session.index + 1]
         local cached = entry and entry.file and Storage.file_ready(dir .. "/" .. entry.file)
         local first_path, first_err
@@ -1596,7 +1633,7 @@ function App:open_chapter(manga, chapter, chapters, opts)
     end
 
     local function online()
-        local opened, err, detail = Dialogs.busy(_("Fetching pages…"), function()
+        local opened, err, detail = Dialogs.busy(_("Fetching page list…"), function()
             local client, client_err = self:_client()
             if not client then
                 return nil, client_err

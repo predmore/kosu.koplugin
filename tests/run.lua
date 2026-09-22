@@ -338,6 +338,64 @@ local filtered = Library.filter_category({
 }, 8)
 same(#filtered, 1, "category filter")
 same(filtered[1].id, 2, "category filter keeps the match")
+local grouped = Library.group_by_category({
+    { id = 10, title = "A", category_ids = { 1 } },
+    { id = 11, title = "B", category_ids = { 2, 1 } },
+    { id = 12, title = "C", category_ids = {} },
+    { id = 13, title = "D", category_ids = { 9 } },
+}, {
+    { id = 2, name = "Seinen", order = 2 },
+    { id = 1, name = "Shonen", order = 1 },
+    { id = 3, name = "Empty", order = 0 },
+})
+same(#grouped, 3, "empty categories are omitted and the rest stay")
+same(grouped[1].name, "Shonen", "categories follow server order")
+same(grouped[1].mangas[1].id, 10, "section keeps shelf order")
+same(grouped[1].mangas[2].id, 11, "a shared title stays in the earlier category")
+same(grouped[2].name, "Seinen", "later category follows")
+same(grouped[2].mangas[1].id, 11, "a shared title is repeated in each category")
+same(grouped[3].name, nil, "titles outside every category are a final section")
+same(grouped[3].mangas[1].id, 12, "uncategorized keeps shelf order")
+same(grouped[3].mangas[2].id, 13, "an unknown category id is uncategorized")
+local grid = Library.cover_rows(grouped, 3)
+same(grid[1].kind, "header", "a category starts with a header")
+same(grid[1].text, "Shonen", "header uses the category name")
+same(grid[2].kind, "covers", "covers follow the header")
+same(#grid[2].tiles, 2, "a short category is one cover row")
+same(grid[4].kind, "covers", "the next category has its own cover row")
+local five = Library.cover_rows({
+    { id = 1, name = "All", mangas = { 1, 2, 3, 4, 5 } },
+}, 3)
+same(#five, 3, "five covers are a header plus two rows")
+same(#five[2].tiles, 3, "the first cover row fills the columns")
+same(#five[3].tiles, 2, "the last cover row keeps the remainder")
+same(Library.grid_columns(600), 2, "a narrow screen uses two columns")
+same(Library.grid_columns(800), 3, "a medium screen uses three columns")
+same(Library.grid_columns(1200), 4, "a wide screen uses four columns")
+local metrics = Library.grid_metrics(800, 700, {
+    pad = 8,
+    gap = 8,
+    title_h = 22,
+    header_h = 32,
+    text_h = 46,
+})
+same(metrics.columns, 3, "metrics use the width's column count")
+same(metrics.cell_w, 256, "cover cells share the row")
+same(metrics.image_h, 304, "cover art shrinks so two rows fit")
+same(metrics.row_h, 334, "a cover row includes the title")
+local pages = Library.pack_pages({ 10, 10, 10 }, 25)
+same(#pages, 2, "rows flow onto the next page")
+same(#pages[1], 2, "a page keeps the rows that fit")
+same(pages[2][1], 3, "the overflow row starts the next page")
+same(Library.pack_pages({ 100 }, 40)[1][1], 1, "a tall row is still shown")
+same(#Library.pack_pages({}, 100)[1], 0, "an empty shelf is one blank page")
+local long_pages = {}
+for i = 1, 40 do
+    long_pages[i] = "page-" .. i
+end
+local streaming = Session.new({ pages = long_pages, index = 0 })
+deep_same(Session.prefetch_indexes(streaming, 2), { 1, 2 }, "opening prefetches the next pages only")
+same(Session.page_count(streaming), 40, "streaming keeps the rest of the chapter on the server")
 local session = Session.new({ pages = { "a", "b", "c" }, index = 5 })
 same(session.index, 2, "session clamps the start page")
 same(Session.turn(session, 1), nil, "cannot turn past the end")
