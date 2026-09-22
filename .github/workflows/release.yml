@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+
+permissions:
+  contents: write
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package kosu.koplugin.zip
+        run: ./tools/package-plugin.sh
+
+      - name: Require the tag to match _meta.lua
+        run: |
+          set -eu
+          tag="${GITHUB_REF_NAME#v}"
+          meta=$(sed -n 's/^[[:space:]]*version = "\([^"]*\)".*/\1/p' kosu.koplugin/_meta.lua)
+          if [ "$tag" != "$meta" ]; then
+            echo "tag v$tag does not match _meta.lua version $meta" >&2
+            exit 1
+          fi
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release create "$GITHUB_REF_NAME" dist/kosu.koplugin.zip \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag
