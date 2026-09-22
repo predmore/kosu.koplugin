@@ -10,9 +10,13 @@ Manga defaults to right-to-left. The left side of the screen moves forward.
 Left-to-right comics use the opposite sides, matching KOReader books.
 A west swipe moves forward for left-to-right and backward for manga.
 
-Close, in the footer and in the center-tap menu, leaves this pager only.
-The chapter list or the library underneath stays. Progress is pushed from
-onCloseWidget; cached pages are left on disk.
+The page is drawn on the full screen. Close and the page position sit in a
+bottom bar that is not in the layout until the center of the page is tapped.
+That tap shows the bar; the center again, or a tap on the bar outside Close,
+hides it. A hold in the center opens chapter navigation. Close, from the bar
+or from that menu, leaves this pager only. The chapter list or the library
+underneath stays. Progress is pushed from onCloseWidget; cached pages are
+left on disk.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -25,10 +29,10 @@ local GestureRange = require("ui/gesturerange")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local ImageWidget = require("ui/widget/imagewidget")
 local InputContainer = require("ui/widget/container/inputcontainer")
+local OverlapGroup = require("ui/widget/overlapgroup")
 local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local UIManager = require("ui/uimanager")
-local VerticalGroup = require("ui/widget/verticalgroup")
 local Exit = require("kosu.exit")
 local Session = require("kosu.session")
 local _ = require("gettext")
@@ -67,6 +71,15 @@ function Reader:init()
             range = self.dimen,
         },
     }
+    self.ges_events.HoldKosuChrome = {
+        GestureRange:new{
+            ges = "hold",
+            range = self.dimen,
+        },
+    }
+    -- Hidden until a center tap. While hidden it is not in the widget tree,
+    -- so the page is not shortened by a footer strip.
+    self._footer_shown = false
     local group = Device.input and Device.input.group
     if group then
         if group.Back then
@@ -119,11 +132,16 @@ function Reader:_footer_text()
     return string.format("%d / %d", self.session.index + 1, count)
 end
 
+function Reader:_footer_height()
+    return 32
+end
+
 function Reader:paint()
     local width = self.dimen.w
     local height = self.dimen.h
-    local footer_h = 32
-    local image_h = math.max(1, height - footer_h)
+    -- The image always gets the screen. The bar is painted on top of the
+    -- bottom edge only while it is open, and it is omitted otherwise.
+    local image_h = math.max(1, height)
     local path, err
     if self.ensure_page then
         path, err = self.ensure_page(self.session.index)
@@ -157,42 +175,66 @@ function Reader:paint()
             face = Font:getFace("cfont", 18),
         }
     end
-    local footer = TextWidget:new{
-        text = self:_footer_text(),
-        face = Font:getFace("cfont", 16),
-        max_width = math.max(20, width - math.floor(width / 4)),
+    local page = CenterContainer:new{
+        dimen = Geom:new{ w = width, h = image_h },
+        page_widget,
     }
-    local close_label = TextWidget:new{
-        text = _("Close"),
-        face = Font:getFace("cfont", 16),
-        max_width = math.max(20, math.floor(width / 4) - 8),
-    }
-    local close_w = close_label:getSize().w + 16
-    if close_w < 48 then
-        close_w = 48
-    end
-    local close_limit = math.max(1, math.floor(width / 4))
-    if close_w > close_limit then
-        close_w = close_limit
-    end
-    self._close_zone = {
-        x = 0,
-        y = image_h,
-        w = close_w,
-        h = footer_h,
-    }
-    local footer_row = HorizontalGroup:new{
-        align = "center",
+    local layers = {
+        dimen = Geom:new{ w = width, h = height },
         allow_mirroring = false,
-        CenterContainer:new{
-            dimen = Geom:new{ w = close_w, h = footer_h },
-            close_label,
-        },
-        CenterContainer:new{
-            dimen = Geom:new{ w = math.max(1, width - close_w), h = footer_h },
-            footer,
-        },
+        page,
     }
+    self._close_zone = nil
+    if self._footer_shown then
+        local footer_h = self:_footer_height()
+        local footer = TextWidget:new{
+            text = self:_footer_text(),
+            face = Font:getFace("cfont", 16),
+            max_width = math.max(20, width - math.floor(width / 4)),
+        }
+        local close_label = TextWidget:new{
+            text = _("Close"),
+            face = Font:getFace("cfont", 16),
+            max_width = math.max(20, math.floor(width / 4) - 8),
+        }
+        local close_w = close_label:getSize().w + 16
+        if close_w < 48 then
+            close_w = 48
+        end
+        local close_limit = math.max(1, math.floor(width / 4))
+        if close_w > close_limit then
+            close_w = close_limit
+        end
+        self._close_zone = {
+            x = 0,
+            y = height - footer_h,
+            w = close_w,
+            h = footer_h,
+        }
+        local footer_row = HorizontalGroup:new{
+            align = "center",
+            allow_mirroring = false,
+            CenterContainer:new{
+                dimen = Geom:new{ w = close_w, h = footer_h },
+                close_label,
+            },
+            CenterContainer:new{
+                dimen = Geom:new{ w = math.max(1, width - close_w), h = footer_h },
+                footer,
+            },
+        }
+        layers[#layers + 1] = FrameContainer:new{
+            width = width,
+            height = footer_h,
+            padding = 0,
+            margin = 0,
+            bordersize = 0,
+            background = Blitbuffer.COLOR_WHITE,
+            overlap_offset = { 0, height - footer_h },
+            allow_mirroring = false,
+            footer_row,
+        }
+    end
     self[1] = FrameContainer:new{
         width = width,
         height = height,
@@ -200,13 +242,7 @@ function Reader:paint()
         margin = 0,
         bordersize = 0,
         background = Blitbuffer.COLOR_WHITE,
-        VerticalGroup:new{
-            CenterContainer:new{
-                dimen = Geom:new{ w = width, h = image_h },
-                page_widget,
-            },
-            footer_row,
-        },
+        OverlapGroup:new(layers),
     }
     self.turns = self.turns + 1
     local mode = "partial"
@@ -282,6 +318,19 @@ function Reader:close()
     return true
 end
 
+function Reader:_tap_on_footer(pos)
+    if not self._footer_shown or not pos then
+        return false
+    end
+    local top = self.dimen.h - self:_footer_height()
+    return pos.y >= top
+end
+
+function Reader:_toggle_footer()
+    self._footer_shown = not self._footer_shown
+    self:paint()
+end
+
 function Reader:onTap(arg, ges)
     local pos = self:_position(arg, ges)
     if not pos then
@@ -289,6 +338,11 @@ function Reader:onTap(arg, ges)
     end
     if self:_tap_hits_close(pos) then
         return self:close()
+    end
+    -- A tap on the open bar, outside Close, dismisses it.
+    if self:_tap_on_footer(pos) then
+        self:_toggle_footer()
+        return true
     end
     local x = pos.x
     local width = self.dimen.w
@@ -298,6 +352,19 @@ function Reader:onTap(arg, ges)
     elseif x > width * 2 / 3 then
         self:turn(forward_on_left and -1 or 1)
     else
+        self:_toggle_footer()
+    end
+    return true
+end
+
+function Reader:onHoldKosuChrome(arg, ges)
+    local pos = self:_position(arg, ges)
+    if not pos then
+        return true
+    end
+    local x = pos.x
+    local width = self.dimen.w
+    if x >= width / 3 and x <= width * 2 / 3 then
         self:_chrome()
     end
     return true
