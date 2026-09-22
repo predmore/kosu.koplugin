@@ -16,6 +16,42 @@ Settings.AUTH_MODES = {
     simple_login = true,
 }
 
+local LIBRARY_SORTS = {
+    title = true,
+    title_desc = true,
+    unread = true,
+    last_read = true,
+}
+
+function Settings.library_defaults()
+    return {
+        sort = "title",
+        unread_only = false,
+    }
+end
+
+function Settings.normalize_library(saved)
+    saved = type(saved) == "table" and saved or {}
+    local sort = saved.sort
+    if not LIBRARY_SORTS[sort] then
+        sort = "title"
+    end
+    return {
+        sort = sort,
+        unread_only = saved.unread_only and true or false,
+    }
+end
+
+function Settings.cycle_library_sort(sort)
+    local order = { "title", "title_desc", "unread", "last_read" }
+    for i = 1, #order do
+        if order[i] == sort then
+            return order[(i % #order) + 1]
+        end
+    end
+    return order[1]
+end
+
 function Settings.defaults()
     return {
         version = 1,
@@ -28,6 +64,7 @@ function Settings.defaults()
             full_refresh_every = 6,
             chapter_order = "desc",
         },
+        library = Settings.library_defaults(),
     }
 end
 
@@ -117,6 +154,7 @@ function Settings.normalize(saved)
         clean.active_server_id = nil
     end
     clean.reader = copy_reader(saved.reader)
+    clean.library = Settings.normalize_library(saved.library)
     return clean
 end
 

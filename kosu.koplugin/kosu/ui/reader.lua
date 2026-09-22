@@ -85,6 +85,12 @@ function Reader:init()
         end
     end
     self:paint()
+    -- Record the page that is actually on screen, including the first one.
+    -- A later continue opens this index; waiting for a tap would resume at
+    -- the start after the app is left on this page.
+    if self._page_shown and self.on_progress and self.session then
+        self.on_progress(self.session.index)
+    end
     self:_schedule_prefetch()
 end
 
@@ -131,6 +137,7 @@ function Reader:paint()
             self.image_widget = image
             page_widget = image
             image_ok = true
+            self._page_shown = true
         else
             err = _("That image could not be opened.")
         end

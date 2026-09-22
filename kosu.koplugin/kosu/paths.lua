@@ -30,6 +30,22 @@ local function root_of(root)
     return tostring(root or ""):gsub("/+$", "")
 end
 
+function Paths.pages_dir(root, server_id)
+    local server, server_err = Paths.safe(server_id)
+    if not server then
+        return nil, server_err
+    end
+    return root_of(root) .. "/pages/" .. server
+end
+
+function Paths.chapter_index(root, server_id)
+    local dir, err = Paths.pages_dir(root, server_id)
+    if not dir then
+        return nil, err
+    end
+    return dir .. "/chapters.lua"
+end
+
 function Paths.chapter_dir(root, server_id, chapter_id)
     local server, server_err = Paths.safe(server_id)
     if not server then
