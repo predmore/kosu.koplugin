@@ -330,6 +330,91 @@ function Library.missing_cover_ids(mangas, has_cover)
     return missing
 end
 
+local function same_id(left, right)
+    if left == nil or right == nil then
+        return false
+    end
+    return left == right or tostring(left) == tostring(right)
+end
+
+-- The newest server view of one chapter: a saved chapter row, or the
+-- library's last-read chapter when that snapshot is strictly newer.
+function Library.server_snapshot(record, lists, mangas)
+    if type(record) ~= "table" or record.chapter_id == nil then
+        return nil
+    end
+    local from_list
+    for _, chapters in pairs(lists or {}) do
+        if type(chapters) == "table" then
+            for i = 1, #chapters do
+                if same_id(chapters[i].id, record.chapter_id) then
+                    from_list = chapters[i]
+                    break
+                end
+            end
+        end
+        if from_list then
+            break
+        end
+    end
+    local from_manga
+    for i = 1, #(mangas or {}) do
+        local manga = mangas[i]
+        if same_id(manga.last_read_chapter_id, record.chapter_id) then
+            from_manga = {
+                id = manga.last_read_chapter_id,
+                last_page_read = tonumber(manga.last_read_page) or 0,
+                last_read_at = tonumber(manga.last_read_at) or 0,
+                is_read = manga.last_read_finished and true or false,
+                page_count = record.page_count,
+            }
+            break
+        end
+    end
+    if from_manga and (not from_list or (tonumber(from_manga.last_read_at) or 0) > (tonumber(from_list.last_read_at) or 0)) then
+        return from_manga
+    end
+    return from_list
+end
+
+function Library.apply_server_read(chapter, snapshot)
+    if type(chapter) ~= "table" or type(snapshot) ~= "table" then
+        return chapter
+    end
+    if (tonumber(snapshot.last_read_at) or 0) <= (tonumber(chapter.last_read_at) or 0) then
+        return chapter
+    end
+    local copy = {}
+    for key, value in pairs(chapter) do
+        copy[key] = value
+    end
+    copy.last_page_read = tonumber(snapshot.last_page_read) or 0
+    copy.last_read_at = tonumber(snapshot.last_read_at) or 0
+    copy.is_read = snapshot.is_read and true or false
+    local pages = tonumber(snapshot.page_count) or 0
+    if pages > (tonumber(copy.page_count) or 0) then
+        copy.page_count = pages
+    end
+    return copy
+end
+
+-- The next unread chapter after `after_id` in source order.
+function Library.next_unread(chapters, after_id, progress_by_id)
+    local ordered = Library.sort_chapters(chapters or {}, "asc")
+    local seen = false
+    for i = 1, #ordered do
+        local chapter = ordered[i]
+        if seen then
+            local record = progress_by_id and progress_by_id[tostring(chapter.id)] or nil
+            if not Library.reading_state(chapter, record).is_read then
+                return chapter
+            end
+        elseif same_id(chapter.id, after_id) then
+            seen = true
+        end
+    end
+end
+
 function Library.resume_for_manga(chapters, progress_by_id)
     if type(chapters) ~= "table" or #chapters == 0 then
         return nil
@@ -379,22 +464,50 @@ end
 
 function Library.continue_target(progress_chapters, mangas)
     local local_target = Progress.continue_target(progress_chapters)
-    if local_target and local_target.record then
-        local record = local_target.record
-        return {
-            manga_id = record.manga_id,
-            manga_title = record.manga_title,
-            chapter_id = record.chapter_id,
-            chapter_title = record.chapter_title or "",
-            index = local_target.index,
-            source = "local",
-        }
-    end
     local remote = Library.server_continue(mangas)
-    if remote then
+    local record = local_target and local_target.record or nil
+    -- A strictly newer server read wins. An equal or older server clock keeps
+    -- the local page, including a page that was only stored offline.
+    if remote and (not record or (tonumber(remote.stamp) or 0) > (tonumber(record.updated_at) or 0)) then
         remote.source = "server"
         return remote
     end
+    if not record then
+        return nil
+    end
+    local chapter_id = record.chapter_id
+    local index = local_target.index
+    local chapter_title = record.chapter_title or ""
+    local manga_title = record.manga_title
+    if record.is_read then
+        local manga
+        for i = 1, #(mangas or {}) do
+            if same_id(mangas[i].id, record.manga_id) then
+                manga = mangas[i]
+                break
+            end
+        end
+        local next_id = manga and manga.first_unread_chapter_id
+        if next_id and not same_id(next_id, record.chapter_id) then
+            local other = progress_chapters and progress_chapters[tostring(next_id)]
+            if not (type(other) == "table" and other.is_read) then
+                chapter_id = next_id
+                index = 0
+                chapter_title = manga.first_unread_name or ""
+                if type(manga.title) == "string" and manga.title ~= "" then
+                    manga_title = manga.title
+                end
+            end
+        end
+    end
+    return {
+        manga_id = record.manga_id,
+        manga_title = manga_title,
+        chapter_id = chapter_id,
+        chapter_title = chapter_title,
+        index = index,
+        source = "local",
+    }
 end
 
 function Library.server_continue(mangas)
@@ -433,6 +546,7 @@ function Library.server_continue(mangas)
         chapter_id = chapter_id,
         chapter_title = chapter_title,
         index = index,
+        stamp = best_stamp,
     }
 end
 

@@ -493,15 +493,19 @@ function App:_server_chapter(server_id, record)
     end
     local bucket = self:_cached_library(server_id)
     local lists = bucket and bucket.chapter_lists or {}
-    for _, chapters in pairs(lists) do
-        if type(chapters) == "table" then
-            for i = 1, #chapters do
-                if chapters[i].id == record.chapter_id then
-                    return chapters[i]
-                end
-            end
-        end
+    local mangas = bucket and bucket.mangas or {}
+    return Library.server_snapshot(record, lists, mangas)
+end
+
+function App:_progress_hint(server, chapter)
+    if not chapter then
+        return nil
     end
+    local snap = server and self:_server_chapter(server.id, {
+        chapter_id = chapter.id,
+        page_count = chapter.page_count,
+    }) or nil
+    return Library.apply_server_read(chapter, snap)
 end
 
 function App:_push_dirty()
@@ -726,7 +730,47 @@ function App:_continue_target()
     end
     local bucket = self:_cached_library(server.id)
     local mangas = bucket and bucket.mangas or {}
-    return Library.continue_target(self:_progress_map(server), mangas)
+    local progress = self:_progress_map(server)
+    local target = Library.continue_target(progress, mangas)
+    if not target or target.chapter_id == nil then
+        return target
+    end
+    local chapters = self:_local_chapters(server, target.manga_id)
+    local view
+    for i = 1, #chapters do
+        if chapters[i].id == target.chapter_id or tostring(chapters[i].id) == tostring(target.chapter_id) then
+            view = self:_progress_hint(server, chapters[i])
+            break
+        end
+    end
+    if not view then
+        view = self:_progress_hint(server, {
+            id = target.chapter_id,
+            last_page_read = target.index or 0,
+            last_read_at = 0,
+            is_read = false,
+        })
+    end
+    local record = progress[tostring(target.chapter_id)]
+    local state = Library.reading_state(view, record)
+    if state.is_read then
+        local nxt = Library.next_unread(chapters, target.chapter_id, progress)
+        if nxt then
+            return {
+                manga_id = target.manga_id,
+                manga_title = target.manga_title,
+                chapter_id = nxt.id,
+                chapter_title = Library.chapter_label(nxt),
+                index = 0,
+                source = target.source,
+            }
+        end
+    elseif record and not record.is_read then
+        -- A saved chapter row can be newer than the library summary. Stay on
+        -- this chapter and use that page. A jump to the next unread stays at 0.
+        target.index = state.index
+    end
+    return target
 end
 
 function App:_open_continue(target)
@@ -1047,8 +1091,12 @@ function App:_show_chapters(manga, chapters)
     local ordered = Library.sort_chapters(chapters, self.settings.reader.chapter_order)
     local server = Settings.active(self.settings)
     local progress = self:_progress_map(server)
+    local shown = {}
+    for i = 1, #ordered do
+        shown[i] = self:_progress_hint(server, ordered[i])
+    end
     local items = {}
-    local resume = Library.resume_for_manga(ordered, progress)
+    local resume = Library.resume_for_manga(shown, progress)
     if resume then
         items[#items + 1] = {
             text = _("Continue"),
@@ -1089,8 +1137,9 @@ function App:_show_chapters(manga, chapters)
     end
     for i = 1, #ordered do
         local chapter = ordered[i]
+        local view = shown[i]
         local record = progress[tostring(chapter.id)]
-        local badge = Library.chapter_badge(chapter, record)
+        local badge = Library.chapter_badge(view, record)
         local mark
         if badge == "read" then
             mark = _("Read")
@@ -1104,7 +1153,7 @@ function App:_show_chapters(manga, chapters)
             text = Library.chapter_label(chapter),
             mandatory = mark,
             callback = function()
-                local state = Library.reading_state(chapter, self:_progress_map(server)[tostring(chapter.id)])
+                local state = Library.reading_state(view, self:_progress_map(server)[tostring(chapter.id)])
                 self:open_chapter(manga, chapter, chapters, {
                     start_index = state.index,
                 })
@@ -1240,17 +1289,35 @@ function App:_push_one(record)
     if not record or not Progress.is_dirty(record) or not self:_is_online() then
         return
     end
+    local server = Settings.active(self.settings)
+    local action, chosen = Progress.reconcile(
+        record,
+        server and self:_server_chapter(server.id, record) or nil,
+        record.manga_id
+    )
+    if action == "adopt" and chosen and server then
+        local key = Paths.safe(record.chapter_id)
+        if key then
+            Progress.chapters(self.progress, server.id)[key] = chosen
+            self.storage:save_progress(self.progress)
+        end
+        return
+    end
+    if action ~= "push" then
+        return
+    end
     local client = self:_client()
     if not client then
         return
     end
-    local ack = client:push_progress(record)
+    local payload = chosen or record
+    local ack = client:push_progress(payload)
     if not ack then
         return
     end
-    Progress.mark_synced(record)
+    Progress.mark_synced(payload)
     if ack.is_read then
-        record.is_read = true
+        payload.is_read = true
     end
     self.storage:save_progress(self.progress)
 end
@@ -1363,6 +1430,16 @@ function App:open_chapter(manga, chapter, chapters, opts)
         if trust_start then
             prefer_index = opts.start_index
         end
+        -- An explicit page is the continue choice. Drop it when this device
+        -- already has a page and the server read is strictly newer, so the
+        -- session follows the merged page instead of re-saving the old one.
+        if prefer_index ~= nil and type(local_record) == "table" and progress_hint then
+            local server_time = tonumber(progress_hint.last_read_at or progress_hint.lastReadAt) or 0
+            local local_time = tonumber(local_record.updated_at) or 0
+            if server_time > local_time then
+                prefer_index = nil
+            end
+        end
         local session = Session.new({
             chapter_id = chapter.id,
             manga_id = (manga and manga.id) or chapter.manga_id,
@@ -1407,7 +1484,7 @@ function App:open_chapter(manga, chapter, chapters, opts)
         for i = 1, #manifest.pages do
             pages[i] = manifest.pages[i].url
         end
-        show(pages, chapter, manifest, true)
+        show(pages, self:_progress_hint(server, chapter), manifest, true)
         return true
     end
 
@@ -1455,7 +1532,7 @@ function App:_chapters_for_precache(chapters)
     for i = 1, #(chapters or {}) do
         local chapter = chapters[i]
         local record = progress[tostring(chapter.id)]
-        local state = Library.reading_state(chapter, record)
+        local state = Library.reading_state(self:_progress_hint(server, chapter), record)
         local clone = {}
         for key, value in pairs(chapter) do
             clone[key] = value
@@ -1646,7 +1723,11 @@ function App:_manga_actions(manga)
         return
     end
     local function show(chapters)
-        local resume = Library.resume_for_manga(chapters, self:_progress_map(server))
+        local annotated = {}
+        for i = 1, #(chapters or {}) do
+            annotated[i] = self:_progress_hint(server, chapters[i])
+        end
+        local resume = Library.resume_for_manga(annotated, self:_progress_map(server))
         local ButtonDialog = require("ui/widget/buttondialog")
         local UIManager = require("ui/uimanager")
         local dialog

@@ -590,6 +590,142 @@ local global_continue = Library.continue_target(offline_chapters, {
 })
 same(global_continue.source, "local", "local progress wins continue over the library payload")
 same(global_continue.index, 4, "global continue keeps the offline page")
+local newer_server_continue = Library.continue_target({
+    ["9"] = {
+        chapter_id = 9,
+        manga_id = 4,
+        manga_title = "One",
+        chapter_title = "Old",
+        last_page_read = 2,
+        page_count = 20,
+        is_read = false,
+        updated_at = 10,
+    },
+}, {
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 8,
+        last_read_at = 50,
+        last_read_name = "Mid",
+        last_read_finished = false,
+    },
+})
+same(newer_server_continue.source, "server", "a strictly newer server read wins continue")
+same(newer_server_continue.index, 8, "continue uses the newer server page")
+same(newer_server_continue.chapter_id, 9, "continue stays on the newer server chapter")
+local finished_local = Library.continue_target({
+    ["9"] = {
+        chapter_id = 9,
+        manga_id = 4,
+        manga_title = "One",
+        chapter_title = "Done",
+        last_page_read = 11,
+        page_count = 12,
+        is_read = true,
+        updated_at = 80,
+    },
+}, {
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 11,
+        last_read_at = 40,
+        last_read_finished = true,
+        first_unread_chapter_id = 10,
+        first_unread_name = "Next",
+    },
+})
+same(finished_local.source, "local", "a newer finished local chapter still wins the timestamp")
+same(finished_local.chapter_id, 10, "a finished local chapter continues into the next unread one")
+same(finished_local.index, 0, "that next chapter starts at the first page")
+local tied = Library.continue_target({
+    ["9"] = {
+        chapter_id = 9,
+        manga_id = 4,
+        last_page_read = 4,
+        page_count = 12,
+        is_read = false,
+        updated_at = 40,
+    },
+}, {
+    {
+        id = 4,
+        title = "One",
+        last_read_chapter_id = 9,
+        last_read_page = 8,
+        last_read_at = 40,
+        last_read_finished = false,
+    },
+})
+same(tied.source, "local", "an equal server clock keeps the local page")
+same(tied.index, 4, "an equal server clock does not replace the local page")
+local after_finished = Library.next_unread({
+    { id = 9, source_order = 1, is_read = true, last_read_at = 10, page_count = 12 },
+    { id = 10, source_order = 2, is_read = true, last_read_at = 20, page_count = 8 },
+    { id = 11, source_order = 3, is_read = false, last_read_at = 0, page_count = 8 },
+}, 9, {})
+same(after_finished.id, 11, "continue skips finished chapters for the next unread one")
+local fresh_snapshot = Library.server_snapshot({
+    chapter_id = 9,
+    page_count = 12,
+}, {
+    ["4"] = {
+        { id = 9, last_page_read = 1, last_read_at = 10, is_read = false, page_count = 12 },
+    },
+}, {
+    {
+        last_read_chapter_id = 9,
+        last_read_page = 8,
+        last_read_at = 50,
+        last_read_finished = false,
+    },
+})
+same(fresh_snapshot.last_page_read, 8, "library last-read wins over a stale chapter row")
+local stale_library = Library.server_snapshot({
+    chapter_id = 9,
+    page_count = 12,
+}, {
+    ["4"] = {
+        { id = 9, last_page_read = 6, last_read_at = 80, is_read = false, page_count = 12 },
+    },
+}, {
+    {
+        last_read_chapter_id = 9,
+        last_read_page = 1,
+        last_read_at = 10,
+        last_read_finished = false,
+    },
+})
+same(stale_library.last_page_read, 6, "a newer chapter row wins over an older library read")
+local adopted_action, adopted_page = Progress.reconcile({
+    chapter_id = 9,
+    manga_id = 4,
+    last_page_read = 4,
+    page_count = 12,
+    is_read = false,
+    updated_at = 12,
+    synced_at = nil,
+}, fresh_snapshot, 4)
+same(adopted_action, "adopt", "sync adopts the newer library page instead of uploading")
+same(adopted_page.last_page_read, 8, "the adopted page is the library page")
+local hinted = Library.apply_server_read({
+    id = 9,
+    name = "Mid",
+    last_page_read = 0,
+    last_read_at = 0,
+    is_read = false,
+    page_count = 12,
+}, fresh_snapshot)
+same(hinted.name, "Mid", "a server hint keeps the chapter name")
+same(hinted.last_page_read, 8, "a cached chapter picks up the newer server page")
+same(Library.apply_server_read(hinted, {
+    last_page_read = 1,
+    last_read_at = 10,
+    is_read = false,
+}).last_page_read, 8, "an older server hint does not move the page")
 
 same(Library.open_plan(true, true), "cache", "a manifest skips the network even when online")
 same(Library.open_plan(true, false), "cache", "a manifest opens offline")
