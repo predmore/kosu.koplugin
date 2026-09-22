@@ -142,39 +142,17 @@ function Kosu:_install_exit()
     local kosu = self
     local render = app._render_library
 
-    local function prepend_library_close(items)
-        if not app._kosu_rendering_library then
-            return items
-        end
-        return Exit.with_close_row(items, _("Close"), function()
-            local menu = app._library and app._library.menu
-            if menu and menu.onClose then
-                menu:onClose()
-            end
-        end)
-    end
-
-    local function wrap_show(method)
-        return function(app_self, title, items, extra)
-            items = prepend_library_close(items)
-            return method(app_self, title, items, extra)
+    -- Close is a toolbar button, not a stacked menu row. It still runs the
+    -- armed menu close, which leaves Kosu and KOReader's menu.
+    app.close_library = function()
+        local menu = app._library and app._library.menu
+        if menu and menu.onClose then
+            menu:onClose()
         end
     end
 
-    app._menu = wrap_show(app._menu)
-    app._shelf = wrap_show(app._shelf)
-    local replace = app._replace_menu
-    app._replace_menu = function(app_self, menu, title, items)
-        items = prepend_library_close(items)
-        return replace(app_self, menu, title, items)
-    end
-
-    -- The Close row is inserted only while the library is being built.
-    -- Back and the title-bar close are armed on that menu alone.
     app._render_library = function(app_self)
-        app_self._kosu_rendering_library = true
         local ok, err = pcall(render, app_self)
-        app_self._kosu_rendering_library = false
         if not ok then
             error(err, 0)
         end
