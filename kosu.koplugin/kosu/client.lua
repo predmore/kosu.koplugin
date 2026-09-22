@@ -1,0 +1,448 @@
+--[[--
+Suwayomi GraphQL client.
+
+`transport(request) -> status, body, headers` is injected. `status == nil`
+means the network failed and `body` is the error text. Tests pass a fake
+transport; on device `kosu.http` is the transport.
+]]
+
+local Auth = require("kosu.auth")
+local Images = require("kosu.images")
+local Json = require("kosu.json")
+local Queries = require("kosu.queries")
+local Url = require("kosu.url")
+
+local Client = {}
+Client.__index = Client
+
+Client.PAGE_SIZE = 50
+
+local function positive(value)
+    local number = tonumber(value)
+    if number and number > 0 then
+        return number
+    end
+end
+
+local function map_chapter(node)
+    if type(node) ~= "table" or not node.id then
+        return nil
+    end
+    return {
+        id = node.id,
+        manga_id = node.mangaId,
+        name = node.name or "",
+        chapter_number = tonumber(node.chapterNumber),
+        source_order = tonumber(node.sourceOrder) or 0,
+        page_count = positive(node.pageCount) or 0,
+        last_page_read = tonumber(node.lastPageRead) or 0,
+        last_read_at = tonumber(node.lastReadAt) or 0,
+        is_read = node.isRead and true or false,
+        is_downloaded = node.isDownloaded and true or false,
+        scanlator = node.scanlator,
+    }
+end
+
+local function map_chapters(nodes)
+    local chapters = {}
+    for i = 1, #(nodes or {}) do
+        local chapter = map_chapter(nodes[i])
+        if chapter then
+            chapters[#chapters + 1] = chapter
+        end
+    end
+    return chapters
+end
+
+local function map_manga(node)
+    if type(node) ~= "table" or not node.id then
+        return nil
+    end
+    local category_ids = {}
+    local categories = node.categories and node.categories.nodes or {}
+    for i = 1, #categories do
+        if categories[i].id then
+            category_ids[#category_ids + 1] = categories[i].id
+        end
+    end
+    local last_read = node.lastReadChapter
+    local first_unread = node.firstUnreadChapter
+    return {
+        id = node.id,
+        title = node.title or "",
+        author = node.author or "",
+        status = node.status or "",
+        unread = tonumber(node.unreadCount) or 0,
+        category_ids = category_ids,
+        last_read_chapter_id = last_read and last_read.id or nil,
+        first_unread_chapter_id = first_unread and first_unread.id or nil,
+    }
+end
+
+function Client.new(server, transport, opts)
+    opts = opts or {}
+    return setmetatable({
+        server = server,
+        transport = transport,
+        encode = opts.encode or Json.encode,
+        decode = opts.decode or Json.decode,
+        now = opts.now or os.time,
+        on_auth = opts.on_auth,
+    }, Client)
+end
+
+function Client:_remember_auth()
+    if self.on_auth then
+        self.on_auth(self.server)
+    end
+end
+
+function Client:_post(url, body, headers, redirect)
+    return self.transport({
+        url = url,
+        method = "POST",
+        headers = headers,
+        body = body,
+        redirect = redirect,
+    })
+end
+
+local function unauthorized_message(message)
+    if type(message) ~= "string" then
+        return false
+    end
+    local lower = message:lower()
+    return lower:find("unauthorized", 1, true) ~= nil
+        or lower:find("unauthenticated", 1, true) ~= nil
+end
+
+function Client:_graphql(query, variables, opts)
+    opts = opts or {}
+    local url, url_err = Url.graphql(self.server.base_url)
+    if not url then
+        return nil, url_err
+    end
+    local payload, encode_err = self.encode({
+        query = query,
+        variables = variables or {},
+    })
+    if not payload then
+        return nil, "bad_json", encode_err
+    end
+    local headers = {
+        ["Content-Type"] = "application/json",
+        Accept = "application/json",
+    }
+    if not opts.anonymous then
+        local auth_headers = Auth.request_headers(self.server)
+        for key, value in pairs(auth_headers) do
+            headers[key] = value
+        end
+    end
+    local status, raw, response_headers = self:_post(url, payload, headers, true)
+    if status == nil then
+        return nil, "network", raw
+    end
+    if status == 401 or status == 403 then
+        return nil, "unauthorized", tostring(status)
+    end
+    if status < 200 or status >= 300 then
+        return nil, "http", tostring(status)
+    end
+    local decoded, decode_err = self.decode(raw or "")
+    if type(decoded) ~= "table" then
+        return nil, "bad_json", decode_err
+    end
+    if decoded.errors and decoded.errors[1] then
+        local message = decoded.errors[1].message or "graphql"
+        if unauthorized_message(message) then
+            return nil, "unauthorized", message
+        end
+        return nil, "graphql", message
+    end
+    return decoded.data, nil, nil, response_headers
+end
+
+function Client:graphql(query, variables, opts)
+    opts = opts or {}
+    if not opts.anonymous and not opts.skip_refresh then
+        local ready, ready_err = self:_ensure_fresh_token()
+        if not ready then
+            return nil, ready_err
+        end
+    end
+    local data, err, detail = self:_graphql(query, variables, opts)
+    local can_retry = not opts.anonymous and not opts.retried and self.server.auth_mode == "ui_login"
+    if err == "unauthorized" and can_retry then
+        local refreshed = self:_refresh()
+        if not refreshed then
+            return nil, "unauthorized", detail
+        end
+        local retry_opts = {
+            anonymous = opts.anonymous,
+            retried = true,
+            skip_refresh = true,
+        }
+        return self:graphql(query, variables, retry_opts)
+    end
+    return data, err, detail
+end
+
+function Client:_store_access_token(token, refresh_token)
+    self.server.access_token = token
+    if refresh_token then
+        self.server.refresh_token = refresh_token
+    end
+    self.server.access_expires_at = Auth.jwt_expiry(token)
+    self:_remember_auth()
+end
+
+function Client:_refresh()
+    if self._refreshing then
+        return nil, "unauthorized"
+    end
+    local token = self.server.refresh_token
+    if not token or token == "" then
+        return nil, "unauthorized"
+    end
+    self._refreshing = true
+    local data, err, detail = self:graphql(Queries.refresh, {
+        refreshToken = token,
+    }, {
+        anonymous = true,
+        skip_refresh = true,
+    })
+    self._refreshing = false
+    local access = data and data.refreshToken and data.refreshToken.accessToken
+    if not access or access == "" then
+        return nil, err or "unauthorized", detail
+    end
+    self:_store_access_token(access)
+    return true
+end
+
+function Client:_ensure_fresh_token()
+    if self.server.auth_mode ~= "ui_login" then
+        return true
+    end
+    if Auth.access_token_fresh(self.server, self.now()) then
+        return true
+    end
+    if self.server.refresh_token and self.server.refresh_token ~= "" then
+        return self:_refresh()
+    end
+    if self.server.access_token and self.server.access_token ~= "" and not self.server.access_expires_at then
+        return true
+    end
+    return nil, "unauthorized"
+end
+
+function Client:about()
+    local data, err, detail = self:graphql(Queries.about)
+    if not data or not data.aboutServer then
+        return nil, err or "graphql", detail
+    end
+    local about = data.aboutServer
+    return {
+        name = about.name,
+        version = about.version,
+        revision = about.revision,
+    }
+end
+
+function Client:login(username, password)
+    local data, err, detail = self:graphql(Queries.login, {
+        username = username or "",
+        password = password or "",
+    }, {
+        anonymous = true,
+        skip_refresh = true,
+    })
+    local payload = data and data.login
+    if not payload or not payload.accessToken then
+        return nil, err or "unauthorized", detail
+    end
+    self.server.username = username or ""
+    self.server.password = password or ""
+    self:_store_access_token(payload.accessToken, payload.refreshToken)
+    return true
+end
+
+function Client:simple_login(username, password)
+    local url, url_err = Url.login(self.server.base_url)
+    if not url then
+        return nil, url_err
+    end
+    local body = Url.form({
+        { "user", username or "" },
+        { "pass", password or "" },
+    })
+    local status, raw, headers = self.transport({
+        url = url,
+        method = "POST",
+        headers = {
+            ["Content-Type"] = "application/x-www-form-urlencoded",
+        },
+        body = body,
+        redirect = false,
+    })
+    if status == nil then
+        return nil, "network", raw
+    end
+    local cookie = Auth.cookie_from_headers(headers)
+    if cookie and (status == 303 or status == 302 or status == 301 or status == 200) then
+        self.server.username = username or ""
+        self.server.password = password or ""
+        self.server.cookie = cookie
+        self:_remember_auth()
+        return true
+    end
+    return nil, "simple_login_failed", tostring(status)
+end
+
+function Client:connect()
+    local mode = self.server.auth_mode or "none"
+    if mode == "ui_login" then
+        if self.server.access_token and self.server.access_token ~= "" then
+            local about = self:about()
+            if about then
+                return about
+            end
+        end
+        local logged_in, err, detail = self:login(self.server.username, self.server.password)
+        if not logged_in then
+            return nil, err, detail
+        end
+        return self:about()
+    elseif mode == "simple_login" then
+        local logged_in, err, detail = self:simple_login(self.server.username, self.server.password)
+        if not logged_in then
+            return nil, err, detail
+        end
+        return self:about()
+    end
+    return self:about()
+end
+
+function Client:library(offset)
+    offset = offset or 0
+    local data, err, detail = self:graphql(Queries.library, {
+        first = Client.PAGE_SIZE,
+        offset = offset,
+    })
+    if not data then
+        return nil, err, detail
+    end
+    local categories = {}
+    local category_nodes = data.categories and data.categories.nodes or {}
+    for i = 1, #category_nodes do
+        local node = category_nodes[i]
+        categories[#categories + 1] = {
+            id = node.id,
+            name = node.name or "",
+            order = tonumber(node.order) or 0,
+            default = node.default and true or false,
+        }
+    end
+    local mangas = {}
+    local manga_nodes = data.mangas and data.mangas.nodes or {}
+    for i = 1, #manga_nodes do
+        local manga = map_manga(manga_nodes[i])
+        if manga then
+            mangas[#mangas + 1] = manga
+        end
+    end
+    local page_info = data.mangas and data.mangas.pageInfo or {}
+    return {
+        categories = categories,
+        mangas = mangas,
+        has_next = page_info.hasNextPage and true or false,
+        total = tonumber(data.mangas and data.mangas.totalCount) or #mangas,
+        offset = offset,
+    }
+end
+
+function Client:_chapter_listing(manga_node, nodes)
+    local manga = map_manga(manga_node) or {
+        id = manga_node and manga_node.id,
+        title = manga_node and manga_node.title or "",
+        author = manga_node and manga_node.author or "",
+        status = manga_node and manga_node.status or "",
+    }
+    return {
+        manga = manga,
+        chapters = map_chapters(nodes),
+    }
+end
+
+function Client:chapters(manga_id)
+    local data, err, detail = self:graphql(Queries.chapters, { mangaId = manga_id })
+    if not data then
+        return nil, err, detail
+    end
+    local nodes = data.chapters and data.chapters.nodes or {}
+    return self:_chapter_listing(data.manga, nodes)
+end
+
+function Client:fetch_chapters(manga_id)
+    local data, err, detail = self:graphql(Queries.fetch_chapters, { mangaId = manga_id })
+    if not data or not data.fetchChapters then
+        return nil, err or "graphql", detail
+    end
+    return {
+        chapters = map_chapters(data.fetchChapters.chapters),
+    }
+end
+
+function Client:open_chapter(chapter_id)
+    local data, err, detail = self:graphql(Queries.fetch_pages, { chapterId = chapter_id })
+    local payload = data and data.fetchChapterPages
+    if not payload then
+        return nil, err or "graphql", detail
+    end
+    local pages, page_err = Images.page_urls(self.server.base_url, payload.pages)
+    if not pages then
+        return nil, page_err
+    end
+    local chapter = payload.chapter or {}
+    local page_count = #pages
+    local reported = positive(chapter.pageCount)
+    if reported and reported > page_count then
+        page_count = reported
+    end
+    return {
+        chapter_id = chapter.id or chapter_id,
+        manga_id = chapter.mangaId,
+        page_count = page_count,
+        pages = pages,
+        server_progress = {
+            id = chapter.id or chapter_id,
+            page_count = page_count,
+            last_page_read = tonumber(chapter.lastPageRead) or 0,
+            last_read_at = tonumber(chapter.lastReadAt) or 0,
+            is_read = chapter.isRead and true or false,
+        },
+    }
+end
+
+function Client:push_progress(record)
+    local data, err, detail = self:graphql(Queries.update_progress, {
+        ids = { record.chapter_id },
+        lastPageRead = record.last_page_read or 0,
+        isRead = record.is_read and true or false,
+    })
+    local chapters = data and data.updateChapters and data.updateChapters.chapters
+    if not chapters or not chapters[1] then
+        return nil, err or "graphql", detail
+    end
+    local chapter = chapters[1]
+    return {
+        id = chapter.id,
+        page_count = positive(chapter.pageCount) or record.page_count or 0,
+        last_page_read = tonumber(chapter.lastPageRead) or record.last_page_read,
+        last_read_at = tonumber(chapter.lastReadAt) or 0,
+        is_read = chapter.isRead and true or false,
+    }
+end
+
+return Client
