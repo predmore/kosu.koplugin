@@ -24,6 +24,16 @@ local function positive(value)
     end
 end
 
+-- Suwayomi's pageCount is -1 until fetchChapterPages. That means unknown.
+-- Storing 0 hides it, and updateChapters then clamps lastPageRead to 0.
+local function page_count_of(value)
+    local number = tonumber(value)
+    if number == nil then
+        return 0
+    end
+    return number
+end
+
 local function map_chapter(node)
     if type(node) ~= "table" or not node.id then
         return nil
@@ -34,7 +44,7 @@ local function map_chapter(node)
         name = node.name or "",
         chapter_number = tonumber(node.chapterNumber),
         source_order = tonumber(node.sourceOrder) or 0,
-        page_count = positive(node.pageCount) or 0,
+        page_count = page_count_of(node.pageCount),
         last_page_read = tonumber(node.lastPageRead) or 0,
         last_read_at = tonumber(node.lastReadAt) or 0,
         is_read = node.isRead and true or false,
@@ -179,10 +189,12 @@ function Client:graphql(query, variables, opts)
         end
     end
     local data, err, detail = self:_graphql(query, variables, opts)
-    local can_retry = not opts.anonymous and not opts.retried and self.server.auth_mode == "ui_login"
+    local mode = self.server.auth_mode
+    local can_retry = not opts.anonymous and not opts.retried
+        and (mode == "ui_login" or mode == "simple_login")
     if err == "unauthorized" and can_retry then
-        local refreshed = self:_refresh()
-        if not refreshed then
+        local recovered = self:_retry_unauthorized()
+        if not recovered then
             return nil, "unauthorized", detail
         end
         local retry_opts = {
@@ -242,6 +254,77 @@ function Client:_ensure_fresh_token()
         return true
     end
     return nil, "unauthorized"
+end
+
+function Client:_relogin_simple()
+    if self._relogging then
+        return nil, "unauthorized"
+    end
+    self._relogging = true
+    local ok, err, detail = self:simple_login(self.server.username, self.server.password)
+    self._relogging = false
+    if not ok then
+        return nil, err, detail
+    end
+    return true
+end
+
+-- ui_login refreshes the access token. simple_login has no refresh token;
+-- a dead session is replaced by logging in once.
+function Client:_retry_unauthorized()
+    if self.server.auth_mode == "ui_login" then
+        return self:_refresh()
+    end
+    if self.server.auth_mode == "simple_login" then
+        return self:_relogin_simple()
+    end
+    return nil, "unauthorized"
+end
+
+local function http_unauthorized(kind, detail)
+    if kind == "unauthorized" then
+        return true
+    end
+    if kind == 401 or kind == 403 then
+        return true
+    end
+    if kind == "http" then
+        local code = tonumber(detail)
+        return code == 401 or code == 403
+    end
+    return false
+end
+
+-- Refresh a ui_login token before the GET, then retry one dead session.
+-- `fetch(headers)` performs the download. Credentials stay on the Suwayomi
+-- origin; a CDN 401 is not treated as a dead login.
+function Client:download(url, fetch)
+    local ready, ready_err, ready_detail = self:_ensure_fresh_token()
+    if not ready then
+        return nil, ready_err, ready_detail
+    end
+    local function attempt()
+        local headers = Images.headers_for(
+            self.server.base_url,
+            url,
+            Auth.request_headers(self.server)
+        )
+        return fetch(headers)
+    end
+    local ok, info, detail = attempt()
+    local mode = self.server.auth_mode
+    local can_retry = (not ok)
+        and http_unauthorized(info, detail)
+        and Url.same_origin(self.server.base_url, url)
+        and (mode == "ui_login" or mode == "simple_login")
+    if can_retry then
+        local recovered = self:_retry_unauthorized()
+        if not recovered then
+            return nil, "unauthorized", detail
+        end
+        return attempt()
+    end
+    return ok, info, detail
 end
 
 function Client:about()
@@ -432,7 +515,29 @@ function Client:open_chapter(chapter_id)
     }
 end
 
+function Client:_ensure_server_page_count(chapter_id)
+    local data, err, detail = self:graphql(Queries.chapter_page_count, { id = chapter_id })
+    if not data or type(data.chapter) ~= "table" then
+        return nil, err or "graphql", detail
+    end
+    local count = tonumber(data.chapter.pageCount)
+    if count and count >= 0 then
+        return true
+    end
+    local fetched, fetch_err, fetch_detail = self:graphql(Queries.fetch_pages, {
+        chapterId = chapter_id,
+    })
+    if not fetched or not fetched.fetchChapterPages then
+        return nil, fetch_err or "graphql", fetch_detail
+    end
+    return true
+end
+
 function Client:push_progress(record)
+    local ready, ready_err, ready_detail = self:_ensure_server_page_count(record.chapter_id)
+    if not ready then
+        return nil, ready_err, ready_detail
+    end
     local data, err, detail = self:graphql(Queries.update_progress, {
         ids = { record.chapter_id },
         lastPageRead = record.last_page_read or 0,
@@ -443,9 +548,16 @@ function Client:push_progress(record)
         return nil, err or "graphql", detail
     end
     local chapter = chapters[1]
+    local page_count = tonumber(chapter.pageCount)
+    if page_count == nil then
+        page_count = tonumber(record.page_count)
+    end
+    if page_count == nil then
+        page_count = 0
+    end
     return {
         id = chapter.id,
-        page_count = positive(chapter.pageCount) or record.page_count or 0,
+        page_count = page_count,
         last_page_read = tonumber(chapter.lastPageRead) or record.last_page_read,
         last_read_at = tonumber(chapter.lastReadAt) or 0,
         is_read = chapter.isRead and true or false,

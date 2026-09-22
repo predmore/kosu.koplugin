@@ -8,13 +8,13 @@ This repository is the plugin scaffold: the KOReader package layout, the Suwayom
 
 KOReader only loads a directory whose name ends in `.koplugin` and that contains `main.lua`. The directory name is the plugin id (`kosu.koplugin` becomes `kosu`).
 
-Copy or symlink the plugin into KOReader's user plugin directory (the writable data dir, not the install prefix):
+Copy or symlink the plugin into KOReader's user plugin directory, `DataStorage:getDataDir() .. "/plugins/"`:
 
 ```sh
-ln -s /path/to/kosu/kosu.koplugin /path/to/koreader/plugins/kosu.koplugin
+ln -s /path/to/kosu/kosu.koplugin "${KOREADER_DATA_DIR:-$HOME/.config/koreader}/plugins/kosu.koplugin"
 ```
 
-On a Kindle that is often `/mnt/us/koreader/plugins/`. Restart KOReader. Kosu shows up under the search menu, next to other library sources. Leave `_meta.lua` without a `name` field; PluginLoader derives the name from the folder and warns if `name` is set.
+On a Kindle, `DataStorage:getDataDir()` is often `/mnt/us/koreader`, so that directory is `/mnt/us/koreader/plugins/`. Restart KOReader. Kosu shows up under the search menu, next to other library sources. Leave `_meta.lua` without a `name` field; PluginLoader derives the name from the folder and warns if `name` is set.
 
 `is_doc_only` is false, so the same plugin starts in the file manager and again inside a book. The library is available in both. A book opened from `cache/kosu/native/...` also reports page turns back into Kosu's progress file. That path is reserved for a later handoff into KOReader's own reader.
 

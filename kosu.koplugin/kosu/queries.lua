@@ -115,6 +115,12 @@ mutation KosuFetchPages($chapterId: Int!) {
 }
 ]]
 
+Queries.chapter_page_count = [[
+query KosuChapterCount($id: Int!) {
+  chapter(id: $id) { id pageCount }
+}
+]]
+
 Queries.update_progress = [[
 mutation KosuUpdateProgress($ids: [Int!]!, $lastPageRead: Int, $isRead: Boolean) {
   updateChapters(input: { ids: $ids, patch: { lastPageRead: $lastPageRead, isRead: $isRead } }) {

@@ -189,7 +189,7 @@ function Library.chapter_badge(chapter, record)
     if state.is_read then
         return "read"
     end
-    if state.stamp > 0 and state.index > 0 then
+    if state.stamp > 0 then
         return "started"
     end
 end

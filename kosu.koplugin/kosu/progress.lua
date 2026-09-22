@@ -81,10 +81,8 @@ function Progress.dirty_list(chapters)
 end
 
 function Progress.from_server(chapter, manga_id)
+    -- A negative pageCount is Suwayomi's "not fetched yet", not zero pages.
     local page_count = whole(chapter.page_count or chapter.pageCount)
-    if page_count < 0 then
-        page_count = 0
-    end
     local index = whole(chapter.last_page_read or chapter.lastPageRead)
     if index < 0 then
         index = 0
