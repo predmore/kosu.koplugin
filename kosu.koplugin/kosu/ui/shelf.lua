@@ -18,6 +18,7 @@ local ImageWidget = require("ui/widget/imagewidget")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local LeftContainer = require("ui/widget/container/leftcontainer")
 local Library = require("kosu.library")
+local LineWidget = require("ui/widget/linewidget")
 local Menu = require("ui/widget/menu")
 local Size = require("ui/size")
 local TextWidget = require("ui/widget/textwidget")
@@ -218,12 +219,8 @@ function ShelfHeader:init()
                     label,
                 },
             },
-            FrameContainer:new{
-                width = self.dimen.w,
-                height = rule_h,
-                padding = 0,
-                margin = 0,
-                bordersize = 0,
+            LineWidget:new{
+                dimen = Geom:new{ w = self.dimen.w, h = rule_h },
                 background = Blitbuffer.COLOR_BLACK,
             },
         },
@@ -278,7 +275,7 @@ function CoverTile:init()
             height = image_h,
             padding = 0,
             margin = 0,
-            bordersize = Size.line.thin,
+            bordersize = Size.line.medium,
             background = Blitbuffer.COLOR_LIGHT_GRAY,
             CenterContainer:new{
                 dimen = Geom:new{ w = cell_w, h = image_h },
