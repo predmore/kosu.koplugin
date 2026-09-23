@@ -1042,24 +1042,7 @@ function App:_open_reader_settings()
     UIManager:show(dialog)
 end
 
--- Three full-width rows. Continue shares the first row with Close and Sort
--- when a page is waiting. Filters stay on the second row. Sync, servers,
--- and the remaining reader settings stay on the third.
 function App:_library_toolbar(view, state)
-    local Device = require("device")
-    local Size = require("ui/size")
-    local width = Device.screen:getWidth()
-    local sep = Size.line.medium
-    local close = self:_toolbar_button(_("Close"), function()
-        if self.close_library then
-            self.close_library()
-            return
-        end
-        local menu = self._library and self._library.menu
-        if menu and menu.onClose then
-            menu:onClose()
-        end
-    end)
     local sort = self:_toolbar_button(self:_sort_label(), function()
         self:_cycle_sort()
     end)
@@ -1092,32 +1075,20 @@ function App:_library_toolbar(view, state)
     local continue = self:_continue_target()
     if not continue then
         return {
-            { close, sort, unread },
+            { sort, unread },
             { category, refresh },
             actions,
         }
     end
-    local close_w = math.max(1, math.floor(width * 0.18))
-    local sort_w = math.max(1, math.floor(width * 0.32))
-    local continue_w = width - (sep * 2) - close_w - sort_w
-    if continue_w < 1 then
-        close_w = nil
-        sort_w = nil
-        continue_w = nil
-    end
-    close.width = close_w
-    sort.width = sort_w
     local page = (continue.index or 0) + 1
     local title = continue.manga_title or _("Manga")
     return {
         {
-            close,
             self:_toolbar_button(
                 Dialogs.template(_("Continue p.%1: %2"), page, title),
                 function()
                     self:_open_continue(continue)
-                end,
-                continue_w
+                end
             ),
             sort,
         },
