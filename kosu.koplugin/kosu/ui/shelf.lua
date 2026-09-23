@@ -3,10 +3,11 @@ Library shelf.
 
 The library is a cover grid: category headers, then portrait tiles.
 A missing cover is a letter tile until the file is downloaded.
-Opening a manga uses that same column count for chapter names, in short
-text cells rather than portrait tiles, so a long list does not spend a
-full row on every chapter. Continue, save, refresh, and the cover sit in
-a button grid under the title, the same way library actions do.
+Opening a manga lays chapter names in one or two columns, wider than the
+cover grid, so the title stays readable next to Read, a page, or Saved.
+Cells are one text row, not portrait tiles. Continue, save, refresh, and
+the cover sit in a button grid under the title, the same way library
+actions do.
 The offline picker stays a text list, with a thumbnail when a cover file
 is set.
 ]]
@@ -386,14 +387,16 @@ function ShelfCoverRow:init()
     }
 end
 
--- One chapter name, kept to a single text row so several fit across the
--- screen. The frame fills the cell, so the label is centered inside it
--- rather than by InputContainer alignment. Focus fills the cell so the
--- border does not have to grow and push the row.
+-- One chapter name on a single text row. The title stays left and keeps
+-- most of the cell; status stays on the right. A read chapter is dim.
+-- Focus fills the cell so the border does not have to grow and push the row.
+-- vertical_align is top: FrameContainer:getSize ignores the explicit
+-- height, so centering would paint that full-height frame below the tile
+-- and out of the tap target. VerticalSpan centers the label instead.
 local ChoiceTile = InputContainer:extend{
     menu = nil,
     entry = nil,
-    vertical_align = "center",
+    vertical_align = "top",
 }
 
 function ChoiceTile:init()
@@ -415,54 +418,71 @@ function ChoiceTile:init()
     local gap = Size.span.horizontal_default
     local border = Size.line.medium
     local face = Font:getFace("cfont", self.menu.font_size or 22)
-    -- The frame strokes inside the cell. A badge wider than the leftover
-    -- width is ellipsized first so the title keeps a sliver and neither
-    -- paints into the next cell.
+    local fg = self.entry.dim and Blitbuffer.COLOR_DARK_GRAY or nil
+    -- Measure both at full width first. The 60% title floor applies only
+    -- when they do not fit, so a short name does not ellipsize the status.
     local inner = self.dimen.w - (border * 2) - (inset * 2)
     if inner < 1 then
         inner = 1
     end
-    local min_title = 20
-    if min_title > inner then
-        min_title = inner
-    end
+    local title_widget = TextWidget:new{
+        text = self.entry.text or "",
+        face = face,
+        padding = 0,
+        fgcolor = fg,
+    }
     local mandatory = self.entry.mandatory
     local mandatory_widget
-    local text_w = inner
+    local badge_natural = 0
     if mandatory and mandatory ~= "" then
-        local badge_budget = inner - min_title - gap
-        if badge_budget < 1 then
-            badge_budget = 1
-        end
         mandatory_widget = TextWidget:new{
             text = tostring(mandatory),
             face = Font:getFace("cfont", math.max(12, (self.menu.font_size or 22) - 4)),
-            max_width = badge_budget,
-            fgcolor = self.entry.dim and Blitbuffer.COLOR_DARK_GRAY or nil,
+            fgcolor = fg,
         }
-        local mandatory_w = mandatory_widget:getSize().w
-        if mandatory_w > badge_budget then
-            mandatory_w = badge_budget
+        badge_natural = mandatory_widget:getSize().w
+    end
+    local text_limit, badge_limit = Library.split_choice_widths(
+        inner,
+        title_widget:getSize().w,
+        badge_natural,
+        gap
+    )
+    if text_limit < title_widget:getSize().w then
+        title_widget:setMaxWidth(text_limit)
+    end
+    local title_w = title_widget:getSize().w
+    if title_w > text_limit then
+        title_w = text_limit
+    end
+    local badge_w = 0
+    if mandatory_widget then
+        if badge_limit < badge_natural then
+            mandatory_widget:setMaxWidth(badge_limit)
         end
-        text_w = inner - gap - mandatory_w
-        if text_w < 1 then
-            text_w = 1
+        badge_w = mandatory_widget:getSize().w
+        if badge_w > badge_limit then
+            badge_w = badge_limit
         end
     end
     local widgets = {
         align = "center",
         HorizontalSpan:new{ width = inset },
-        TextWidget:new{
-            text = self.entry.text or "",
-            face = face,
-            max_width = text_w,
-            padding = 0,
-        },
+        title_widget,
     }
     if mandatory_widget then
-        widgets[#widgets + 1] = HorizontalSpan:new{ width = gap }
+        local between = gap
+        if title_w <= 0 then
+            between = 0
+        end
+        local spacer = inner - title_w - between - badge_w
+        if spacer < 0 then
+            spacer = 0
+        end
+        widgets[#widgets + 1] = HorizontalSpan:new{ width = between + spacer }
         widgets[#widgets + 1] = mandatory_widget
     end
+    widgets[#widgets + 1] = HorizontalSpan:new{ width = inset }
     local label = HorizontalGroup:new(widgets)
     local inner_h = self.dimen.h - (border * 2)
     if inner_h < 1 then
@@ -530,10 +550,16 @@ function ShelfChoiceRow:init()
         if i > 1 then
             widgets[#widgets + 1] = HorizontalSpan:new{ width = gap }
         end
+        -- row_h includes the gap, so the framed cell stays one text line
+        -- and a white strip separates it from the row below.
+        local tile_h = self.dimen.h
+        if self.gap and self.gap > 0 and self.gap < tile_h then
+            tile_h = tile_h - self.gap
+        end
         local tile = ChoiceTile:new{
             entry = entries[i],
             menu = self.menu,
-            dimen = Geom:new{ w = self.cell_w, h = self.dimen.h },
+            dimen = Geom:new{ w = self.cell_w, h = tile_h },
             show_parent = self.show_parent,
         }
         self.tiles[#self.tiles + 1] = tile
@@ -728,11 +754,13 @@ end
 function ShelfMenu:_choice_metrics()
     local width = self.inner_dimen and self.inner_dimen.w or self.dimen.w
     local text_h = self.item_dimen and self.item_dimen.h or scaled(46)
+    local gap = scaled(12)
     return Library.choice_metrics(width, {
         columns = self.grid_columns,
-        pad = scaled(10),
-        gap = scaled(8),
+        pad = scaled(12),
+        gap = gap,
         text_h = text_h,
+        row_h = text_h + gap,
     })
 end
 

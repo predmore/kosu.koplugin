@@ -87,6 +87,12 @@ function App:_cover_columns()
     return Library.grid_columns(width)
 end
 
+function App:_chapter_columns()
+    local Device = require("device")
+    local width = Device.screen:getWidth()
+    return Library.choice_columns(width)
+end
+
 function App:_shelf(title, items, opts)
     opts = opts or {}
     local ShelfMenu = require("kosu.ui.shelf")
@@ -1411,12 +1417,13 @@ function App:_show_chapters(manga, chapters)
             local chapter = ordered[i]
             local view = shown[i]
             local record = progress[tostring(chapter.id)]
+            local opened = Library.reading_state(view, record)
             local badge = Library.chapter_badge(view, record)
             local mark
             if badge == "read" then
                 mark = _("Read")
             elseif badge == "started" then
-                mark = _("Started")
+                mark = Dialogs.template(_("p.%1"), (opened.index or 0) + 1)
             end
             if server and self:_chapter_saved(server, chapter) then
                 mark = mark and (mark .. " · " .. _("Saved")) or _("Saved")
@@ -1424,6 +1431,7 @@ function App:_show_chapters(manga, chapters)
             tiles[#tiles + 1] = {
                 text = Library.chapter_label(chapter),
                 mandatory = mark,
+                dim = badge == "read" and true or nil,
                 callback = function()
                     local state = Library.reading_state(view, self:_progress_map(server)[tostring(chapter.id)])
                     self:open_chapter(manga, chapter, chapters, {
@@ -1435,7 +1443,7 @@ function App:_show_chapters(manga, chapters)
                 end,
             }
         end
-        columns = self:_cover_columns()
+        columns = self:_chapter_columns()
         items = Library.choice_rows(tiles, columns)
     end
     local title = manga.title or _("Chapters")
