@@ -534,9 +534,35 @@ local remembered = Settings.normalize({
 same(remembered.library.sort, "last_read", "library sort is remembered")
 check(remembered.library.unread_only, "unread filter is remembered")
 same(remembered.reader.chapter_order, "asc", "chapter order is remembered")
+do
+    local preferences = Settings.normalize(nil)
+    Settings.add_server(preferences, { base_url = "http://first.example", auth_mode = "none" })
+    Settings.add_server(preferences, { base_url = "http://second.example", auth_mode = "none" })
+    preferences.library.sort = "unread"
+    preferences.library.unread_only = true
+    preferences.reader.direction = "ltr"
+    preferences.reader.chapter_order = "asc"
+    Settings.set_library_category(preferences, "s1", 7)
+    Settings.set_library_category(preferences, "s2", 9)
+    local serialized = assert(Persist.dump(preferences))
+    local reopened = Settings.normalize(assert(Persist.load(serialized)))
+    same(Settings.library_category(reopened, "s1"), 7, "first server category survives restart")
+    same(Settings.library_category(reopened, "s2"), 9, "second server category survives restart")
+    same(reopened.library.sort, "unread", "sort survives restart")
+    check(reopened.library.unread_only, "unread filter survives restart")
+    same(reopened.reader.direction, "ltr", "reading direction survives restart")
+    same(reopened.reader.chapter_order, "asc", "chapter order survives restart")
+    Settings.set_library_category(reopened, "s1", nil)
+    local all_categories = Settings.normalize(assert(Persist.load(assert(Persist.dump(reopened)))))
+    check(Settings.library_category(all_categories, "s1") == nil, "All category survives restart")
+    same(Settings.library_category(all_categories, "s2"), 9, "All on one server keeps the other selection")
+    Settings.delete_server(all_categories, "s2")
+    check(Settings.library_category(all_categories, "s2") == nil, "deleting a server clears its category")
+end
 local forgotten = Settings.normalize({ library = { sort = "not-a-sort" } })
 same(forgotten.library.sort, "title", "unknown sort falls back to title")
 check(not forgotten.library.unread_only, "missing unread filter is off")
+check(Settings.library_category(forgotten, "s1") == nil, "missing category defaults to All")
 same(Settings.cycle_library_sort("title"), "title_desc", "sort cycles from title")
 same(Settings.cycle_library_sort("last_read"), "title", "sort cycles back to title")
 same(Settings.normalize(nil).library.sort, "title", "new settings remember a default sort")
@@ -1434,8 +1460,11 @@ dofile("tests/exit.lua")(check, same)
 -- Plugin directory layout used by KOReader, Storefront, and the App Store
 dofile("tests/layout.lua")(check, same)
 
--- Suwayomi HTTP timeouts and the LuaSec redirect rule. Stubs KOReader modules, so it stays last.
+-- Suwayomi HTTP timeouts and the LuaSec redirect rule. Stubs KOReader modules.
 dofile("tests/http.lua")(check, same)
+
+-- Category picker persistence with a small stand-in for KOReader widgets.
+dofile("tests/app_settings.lua")(check, same)
 
 if failures == 0 then
     print("ok")

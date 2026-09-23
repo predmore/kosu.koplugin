@@ -91,6 +91,7 @@ function Settings.library_defaults()
     return {
         sort = "title",
         unread_only = false,
+        category_by_server = {},
     }
 end
 
@@ -100,10 +101,33 @@ function Settings.normalize_library(saved)
     if not LIBRARY_SORTS[sort] then
         sort = "title"
     end
+    local categories = {}
+    if type(saved.category_by_server) == "table" then
+        for server_id, category_id in pairs(saved.category_by_server) do
+            if type(server_id) == "string" and server_id ~= ""
+                and (type(category_id) == "number" or type(category_id) == "string")
+                and category_id ~= "" then
+                categories[server_id] = category_id
+            end
+        end
+    end
     return {
         sort = sort,
         unread_only = saved.unread_only and true or false,
+        category_by_server = categories,
     }
+end
+
+function Settings.library_category(settings, server_id)
+    local library = settings.library or {}
+    local categories = library.category_by_server or {}
+    return categories[server_id]
+end
+
+function Settings.set_library_category(settings, server_id, category_id)
+    settings.library = settings.library or Settings.library_defaults()
+    settings.library.category_by_server = settings.library.category_by_server or {}
+    settings.library.category_by_server[server_id] = category_id
 end
 
 function Settings.cycle_library_sort(sort)
@@ -295,6 +319,9 @@ function Settings.delete_server(settings, id)
     settings.servers = kept
     if settings.active_server_id == id then
         settings.active_server_id = kept[1] and kept[1].id or nil
+    end
+    if settings.library and settings.library.category_by_server then
+        settings.library.category_by_server[id] = nil
     end
 end
 

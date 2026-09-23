@@ -826,6 +826,21 @@ function App:_finish_library_fill()
     self:_warm_covers()
 end
 
+function App:_clear_missing_category(categories)
+    local state = self._library
+    if not state or state.category_id == nil or type(categories) ~= "table" then
+        return
+    end
+    for i = 1, #categories do
+        if categories[i].id == state.category_id then
+            return
+        end
+    end
+    Settings.set_library_category(self.settings, state.server.id, nil)
+    self.storage:save_settings(self.settings)
+    state.category_id = nil
+end
+
 -- Walk every library page. The shelf already showing stays up: each page is
 -- folded in, and the saved list is dropped only when the server walk ends.
 function App:_fill_library(opts)
@@ -949,6 +964,11 @@ function App:_fill_library(opts)
         self._library.offline = false
         self._library.filling = not fill.done
         if fill.done then
+            -- A failed or stalled walk cannot confirm that a saved category
+            -- has been removed from the server.
+            if not fill.stalled then
+                self:_clear_missing_category(page.categories)
+            end
             self:_finish_library_fill()
             return
         end
@@ -1005,17 +1025,13 @@ end
 function App:_show_library(server, bucket, offline, opts)
     opts = opts or {}
     local previous = self._library
-    local category_id = nil
-    if previous and previous.server and previous.server.id == server.id then
-        category_id = previous.category_id
-    end
     self._library = {
         server = server,
         mangas = bucket.mangas or {},
         categories = bucket.categories or {},
         has_next = bucket.has_next and true or false,
         offline = offline and true or false,
-        category_id = category_id,
+        category_id = Settings.library_category(self.settings, server.id),
         menu = previous and previous.menu or nil,
         covers_warmed = false,
         filling = opts.filling and true or false,
@@ -1451,6 +1467,14 @@ function App:_render_library(opts)
     end
 end
 
+function App:_select_category(category_id)
+    local state = self._library
+    Settings.set_library_category(self.settings, state.server.id, category_id)
+    self.storage:save_settings(self.settings)
+    state.category_id = category_id
+    self:_render_library()
+end
+
 function App:_pick_category()
     local ButtonDialog = require("ui/widget/buttondialog")
     local UIManager = require("ui/uimanager")
@@ -1459,8 +1483,7 @@ function App:_pick_category()
             text = _("All"),
             callback = function()
                 UIManager:close(self._category_dialog)
-                self._library.category_id = nil
-                self:_render_library()
+                self:_select_category(nil)
             end,
         },
     }}
@@ -1471,8 +1494,7 @@ function App:_pick_category()
             text = category.name,
             callback = function()
                 UIManager:close(self._category_dialog)
-                self._library.category_id = category.id
-                self:_render_library()
+                self:_select_category(category.id)
             end,
         }}
     end
