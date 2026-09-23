@@ -539,9 +539,21 @@ function Library.cover_rows(sections, columns)
     return rows
 end
 
--- Chapter names share the library column count, but each cell stays one
--- text row tall. Portrait cover tiles would be taller than the list they
--- replace, which would spend vertical space instead of saving it.
+-- A chapter cell holds a number, a title, and sometimes a status such as
+-- "Read · Saved". The cover grid's three-to-five columns leave only a few
+-- letters of that title. One column below the medium cover breakpoint;
+-- two from there on, including screens wide enough for four covers.
+function Library.choice_columns(width)
+    width = tonumber(width) or 0
+    if width >= 760 then
+        return 2
+    end
+    return 1
+end
+
+-- Each cell stays one text row tall. Portrait cover tiles would be taller
+-- than the list they replace, which would spend vertical space instead of
+-- saving it. Pass choice_columns, not the cover grid.
 function Library.choice_rows(items, columns)
     columns = tonumber(columns) or 2
     if columns < 1 then
@@ -554,7 +566,7 @@ end
 
 function Library.choice_metrics(width, opts)
     opts = opts or {}
-    local columns = tonumber(opts.columns) or Library.grid_columns(width)
+    local columns = tonumber(opts.columns) or Library.choice_columns(width)
     if columns < 1 then
         columns = 1
     end
@@ -563,6 +575,10 @@ function Library.choice_metrics(width, opts)
     local text_h = tonumber(opts.text_h) or 46
     if text_h < 1 then
         text_h = 1
+    end
+    local row_h = tonumber(opts.row_h) or text_h
+    if row_h < 1 then
+        row_h = 1
     end
     width = tonumber(width) or 0
     if width < 1 then
@@ -579,11 +595,75 @@ function Library.choice_metrics(width, opts)
     return {
         columns = columns,
         cell_w = cell_w,
-        row_h = text_h,
+        row_h = row_h,
         pad = pad,
         gap = gap,
         text_h = text_h,
     }
+end
+
+-- Unwrapped title and status widths inside one chapter cell. The 60%
+-- title floor applies only when both do not fit, so a short name such as
+-- "#12" does not ellipsize "Read" or a page while empty space remains.
+function Library.split_choice_widths(inner, title_w, badge_w, gap)
+    inner = tonumber(inner) or 0
+    title_w = tonumber(title_w) or 0
+    badge_w = tonumber(badge_w) or 0
+    gap = tonumber(gap) or 0
+    if inner < 1 then
+        inner = 1
+    end
+    if title_w < 0 then
+        title_w = 0
+    end
+    if badge_w < 0 then
+        badge_w = 0
+    end
+    if gap < 0 then
+        gap = 0
+    end
+    if badge_w == 0 then
+        if title_w > inner or title_w == 0 then
+            return inner, 0
+        end
+        return title_w, 0
+    end
+    local between = gap
+    if title_w == 0 then
+        between = 0
+    end
+    if title_w + between + badge_w <= inner then
+        return title_w, badge_w
+    end
+    local min_title = math.floor(inner * 0.6)
+    if min_title < 1 then
+        min_title = 1
+    end
+    local title_floor = title_w
+    if title_floor > min_title then
+        title_floor = min_title
+    end
+    if between + title_floor > inner then
+        title_floor = inner - between
+    end
+    if title_floor < 0 then
+        title_floor = 0
+    end
+    local status_w = inner - between - title_floor
+    if status_w < 1 then
+        status_w = 1
+    end
+    if status_w > badge_w then
+        status_w = badge_w
+    end
+    local text_w = inner - between - status_w
+    if text_w < 0 then
+        text_w = 0
+    end
+    if title_w > 0 and text_w > title_w then
+        text_w = title_w
+    end
+    return text_w, status_w
 end
 
 -- Four manga actions wrap to two columns. Three share one row, the same

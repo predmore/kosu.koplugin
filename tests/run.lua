@@ -372,6 +372,10 @@ same(#five[3].tiles, 2, "the last cover row keeps the remainder")
 same(Library.grid_columns(600), 2, "a narrow screen uses two columns")
 same(Library.grid_columns(800), 3, "a medium screen uses three columns")
 same(Library.grid_columns(1200), 4, "a wide screen uses four columns")
+same(Library.choice_columns(759), 1, "a narrow chapter list is one column")
+same(Library.choice_columns(760), 2, "chapter columns start at two on a medium screen")
+same(Library.choice_columns(1200), 2, "chapters stay two columns where covers use four")
+same(Library.choice_columns(1600), 2, "a wide chapter list stays at two columns")
 local metrics = Library.grid_metrics(800, 700, {
     pad = 8,
     gap = 8,
@@ -404,7 +408,27 @@ local choice_metrics = Library.choice_metrics(800, {
 })
 same(choice_metrics.cell_w, 256, "choice cells share the row")
 same(choice_metrics.row_h, 46, "a choice row stays one text line tall")
-same(Library.choice_metrics(600, { text_h = 40 }).columns, 2, "choice columns follow the screen width")
+same(Library.choice_metrics(600, { text_h = 40 }).columns, 1, "choice columns follow the chapter list, not the cover grid")
+local wide_choices = Library.choice_metrics(1200, {
+    pad = 8,
+    gap = 8,
+    text_h = 46,
+})
+same(wide_choices.columns, 2, "a wide chapter list uses two columns")
+same(wide_choices.cell_w, 588, "two chapter columns leave a wide cell")
+same(Library.choice_metrics(800, { text_h = 40, row_h = 52 }).row_h, 52, "a chapter row can add a gap under the text")
+local short_title, short_badge = Library.split_choice_widths(300, 40, 200, 8)
+same(short_title, 40, "a short chapter name keeps its width")
+same(short_badge, 200, "a short name does not ellipsize the status")
+local long_title, long_badge = Library.split_choice_widths(300, 400, 50, 8)
+same(long_badge, 50, "a short status stays whole beside a long title")
+same(long_title, 242, "the title takes the room the status does not use")
+local cramped_title, cramped_badge = Library.split_choice_widths(300, 400, 200, 8)
+same(cramped_title, 180, "a long title keeps sixty percent when both overflow")
+same(cramped_badge, 112, "status uses what the title floor leaves")
+local only_title, only_badge = Library.split_choice_widths(300, 400, 0, 8)
+same(only_title, 300, "no status gives the title the whole cell")
+same(only_badge, 0, "no status has no badge width")
 same(Library.toolbar_columns(4), 2, "four manga actions wrap to two columns")
 same(Library.toolbar_columns(3), 3, "three manga actions stay on one row")
 same(Library.toolbar_columns(2), 2, "two manga actions share one row")
