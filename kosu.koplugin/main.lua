@@ -138,8 +138,7 @@ function Kosu:_install_exit()
     local kosu = self
     local render = app._render_library
 
-    -- Close is a toolbar button, not a stacked menu row. It still runs the
-    -- armed menu close, which leaves Kosu and KOReader's menu.
+    -- No-server teardown. The armed onClose leaves Kosu and KOReader's menu.
     app.close_library = function()
         local menu = app._library and app._library.menu
         if menu and menu.onClose then
