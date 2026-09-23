@@ -264,6 +264,7 @@ function CoverTile:init()
                 file = self.entry.cover_file,
                 width = cell_w,
                 height = image_h,
+                scale_factor = 0,
             }
         end)
         if ok and widget then
@@ -775,6 +776,7 @@ function ShelfMenu:_grid_metrics()
         columns = self.grid_columns,
         pad = scaled(10),
         gap = scaled(8),
+        row_gap = scaled(4),
         title_h = scaled(36),
         header_h = scaled(34),
         text_h = text_h,
@@ -783,18 +785,20 @@ end
 
 function ShelfMenu:_assign_heights(metrics)
     local heights = {}
+    local keep_with_next = {}
     for i = 1, #self.item_table do
         local item = self.item_table[i]
         local height = metrics.text_h
         if item.kind == "header" then
             height = metrics.header_h
+            keep_with_next[i] = self.item_table[i + 1] and self.item_table[i + 1].kind == "covers"
         elseif item.kind == "covers" or item.kind == "choices" then
             height = metrics.row_h
         end
         item.height = height
         heights[i] = height
     end
-    return heights
+    return heights, keep_with_next
 end
 
 function ShelfMenu:getPageNumber(item_number)
@@ -1012,8 +1016,8 @@ function ShelfMenu:updateItems(select_number, no_recalculate_dimen)
 
     if self:_packed_grid() then
         local metrics = self.cover_grid and self:_grid_metrics() or self:_choice_metrics()
-        local heights = self:_assign_heights(metrics)
-        self.page_items = Library.pack_pages(heights, self.available_height or metrics.row_h)
+        local heights, keep_with_next = self:_assign_heights(metrics)
+        self.page_items = Library.pack_pages(heights, self.available_height or metrics.row_h, keep_with_next)
         self.page_num = #self.page_items
         if self.page > self.page_num then
             self.page = self.page_num

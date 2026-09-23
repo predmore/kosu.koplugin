@@ -442,8 +442,8 @@ function Library.grid_columns(width)
     return 2
 end
 
--- Cover cells stay portrait. When the screen is tall enough, the image is
--- capped so one category header and two cover rows fit in `available`.
+-- Keep cover art as tall as space allows while fitting a category header
+-- and three cover rows on a page when the images can stay readable.
 function Library.grid_metrics(width, available, opts)
     opts = opts or {}
     local columns = tonumber(opts.columns) or Library.grid_columns(width)
@@ -452,6 +452,7 @@ function Library.grid_metrics(width, available, opts)
     end
     local pad = tonumber(opts.pad) or 8
     local gap = tonumber(opts.gap) or 8
+    local row_gap = tonumber(opts.row_gap) or gap
     local title_h = tonumber(opts.title_h) or 36
     local header_h = tonumber(opts.header_h) or 32
     local text_h = tonumber(opts.text_h) or 46
@@ -483,7 +484,7 @@ function Library.grid_metrics(width, available, opts)
     end
     if available > 0 then
         local budget = available - header_h
-        local max_image = math.floor(budget / 2 - title_h - gap)
+        local max_image = math.floor(budget / 3 - title_h - row_gap)
         if max_image >= 48 and image_h > max_image then
             image_h = max_image
         end
@@ -492,11 +493,12 @@ function Library.grid_metrics(width, available, opts)
         columns = columns,
         cell_w = cell_w,
         image_h = image_h,
-        row_h = image_h + title_h + gap,
+        row_h = image_h + title_h + row_gap,
         header_h = header_h,
         text_h = text_h,
         pad = pad,
         gap = gap,
+        row_gap = row_gap,
         title_h = title_h,
     }
 end
@@ -789,21 +791,31 @@ function Library.shortcut_targets(page_indexes, items)
 end
 
 -- Pack row heights into pages. A row taller than the page still occupies
--- one page so it is not dropped.
-function Library.pack_pages(heights, available)
+-- one page so it is not dropped. Mark a header in keep_with_next to start
+-- a new page when its following row cannot fit beside it.
+function Library.pack_pages(heights, available, keep_with_next)
     available = tonumber(available) or 0
     if available < 1 then
         available = 1
     end
+    heights = heights or {}
+    local function row_height(index)
+        local height = tonumber(heights[index]) or 0
+        return math.max(1, height)
+    end
     local pages = {}
     local page = {}
     local used = 0
-    for i = 1, #(heights or {}) do
-        local height = tonumber(heights[i]) or 0
-        if height < 1 then
-            height = 1
+    for i = 1, #heights do
+        local height = row_height(i)
+        local required = height
+        if keep_with_next and keep_with_next[i] and i < #heights then
+            local pair_height = height + row_height(i + 1)
+            if pair_height <= available then
+                required = pair_height
+            end
         end
-        if #page > 0 and used + height > available then
+        if #page > 0 and used + required > available then
             pages[#pages + 1] = page
             page = { i }
             used = height

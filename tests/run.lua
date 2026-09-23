@@ -385,8 +385,30 @@ local metrics = Library.grid_metrics(800, 700, {
 })
 same(metrics.columns, 3, "metrics use the width's column count")
 same(metrics.cell_w, 256, "cover cells share the row")
-same(metrics.image_h, 304, "cover art shrinks so two rows fit")
-same(metrics.row_h, 334, "a cover row includes the title")
+same(metrics.image_h, 192, "cover art shrinks so three rows fit")
+same(metrics.row_h, 222, "a cover row includes the title")
+local cover_pages = Library.pack_pages({ metrics.header_h, metrics.row_h, metrics.row_h, metrics.row_h, metrics.row_h }, 700)
+same(#cover_pages[1], 4, "a header and three cover rows share the first page")
+local section_pages = Library.pack_pages({ metrics.header_h, metrics.row_h, metrics.row_h, metrics.header_h, metrics.row_h }, 700, {
+    [1] = true,
+    [4] = true,
+})
+same(#section_pages[1], 3, "the next category header stays off the preceding page")
+same(section_pages[2][1], 4, "a category header starts the next page")
+same(section_pages[2][2], 5, "its first cover row follows on the same page")
+local tall_section = Library.pack_pages({ 10, 10, 100 }, 40, { [2] = true })
+same(#tall_section[1], 2, "an oversized cover row does not force an empty page")
+same(tall_section[2][1], 3, "an oversized cover row remains visible")
+local compact_metrics = Library.grid_metrics(800, 700, {
+    pad = 8,
+    gap = 8,
+    row_gap = 4,
+    title_h = 22,
+    header_h = 32,
+})
+same(compact_metrics.gap, 8, "cover column spacing stays unchanged")
+same(compact_metrics.row_gap, 4, "cover rows use the tighter vertical spacing")
+same(compact_metrics.image_h, 196, "reduced row spacing leaves more room for cover art")
 local pages = Library.pack_pages({ 10, 10, 10 }, 25)
 same(#pages, 2, "rows flow onto the next page")
 same(#pages[1], 2, "a page keeps the rows that fit")
