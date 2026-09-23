@@ -430,6 +430,22 @@ function Library.grid_metrics(width, available, opts)
     }
 end
 
+local function append_tile_rows(rows, items, columns, kind)
+    local start = 1
+    while start <= #items do
+        local tiles = {}
+        local last = math.min(#items, start + columns - 1)
+        for n = start, last do
+            tiles[#tiles + 1] = items[n]
+        end
+        rows[#rows + 1] = {
+            kind = kind,
+            tiles = tiles,
+        }
+        start = last + 1
+    end
+end
+
 -- Flatten category sections into header rows and cover rows of `columns`.
 function Library.cover_rows(sections, columns)
     columns = tonumber(columns) or 2
@@ -446,22 +462,179 @@ function Library.cover_rows(sections, columns)
                 category_id = section.id,
                 text = section.name,
             }
-            local start = 1
-            while start <= #mangas do
-                local tiles = {}
-                local last = math.min(#mangas, start + columns - 1)
-                for n = start, last do
-                    tiles[#tiles + 1] = mangas[n]
-                end
-                rows[#rows + 1] = {
-                    kind = "covers",
-                    tiles = tiles,
-                }
-                start = last + 1
-            end
+            append_tile_rows(rows, mangas, columns, "covers")
         end
     end
     return rows
+end
+
+-- Chapter names share the library column count, but each cell stays one
+-- text row tall. Portrait cover tiles would be taller than the list they
+-- replace, which would spend vertical space instead of saving it.
+function Library.choice_rows(items, columns)
+    columns = tonumber(columns) or 2
+    if columns < 1 then
+        columns = 1
+    end
+    local rows = {}
+    append_tile_rows(rows, items or {}, columns, "choices")
+    return rows
+end
+
+function Library.choice_metrics(width, opts)
+    opts = opts or {}
+    local columns = tonumber(opts.columns) or Library.grid_columns(width)
+    if columns < 1 then
+        columns = 1
+    end
+    local pad = tonumber(opts.pad) or 8
+    local gap = tonumber(opts.gap) or 8
+    local text_h = tonumber(opts.text_h) or 46
+    if text_h < 1 then
+        text_h = 1
+    end
+    width = tonumber(width) or 0
+    if width < 1 then
+        width = 1
+    end
+    local inner = width - pad * 2
+    if inner < columns then
+        inner = columns
+    end
+    local cell_w = math.floor((inner - gap * (columns - 1)) / columns)
+    if cell_w < 1 then
+        cell_w = 1
+    end
+    return {
+        columns = columns,
+        cell_w = cell_w,
+        row_h = text_h,
+        pad = pad,
+        gap = gap,
+        text_h = text_h,
+    }
+end
+
+-- Four manga actions wrap to two columns. Three share one row, the same
+-- shape as the library toolbar. One or two stay on a single row.
+function Library.toolbar_columns(count)
+    count = tonumber(count) or 0
+    if count >= 4 then
+        return 2
+    end
+    if count <= 1 then
+        return 1
+    end
+    return count
+end
+
+function Library.button_rows(buttons, columns)
+    columns = tonumber(columns) or 1
+    if columns < 1 then
+        columns = 1
+    end
+    local rows = {}
+    local row = {}
+    for i = 1, #(buttons or {}) do
+        row[#row + 1] = buttons[i]
+        if #row >= columns then
+            rows[#rows + 1] = row
+            row = {}
+        end
+    end
+    if #row > 0 then
+        rows[#rows + 1] = row
+    end
+    return rows
+end
+
+-- Text a menu row can be searched for. Grid rows contribute one label per
+-- tile; a header or text row contributes its own text. A missing label is
+-- omitted so search does not call string methods on nil.
+function Library.row_search_labels(item)
+    local labels = {}
+    if type(item) ~= "table" then
+        return labels
+    end
+    if item.kind == "covers" or item.kind == "choices" then
+        local tiles = item.tiles or {}
+        for n = 1, #tiles do
+            local text = type(tiles[n]) == "table" and tiles[n].text or nil
+            if type(text) == "string" and text ~= "" then
+                labels[#labels + 1] = { tile = n, text = text }
+            end
+        end
+        return labels
+    end
+    if type(item.text) == "string" and item.text ~= "" then
+        labels[1] = { tile = 1, text = item.text }
+    end
+    return labels
+end
+
+-- First label match at or after the start row and tile. `needle` is user
+-- text, not a Lua pattern. `goto_letter` matches only at the start.
+-- Returns the item index and the tile index, or nil.
+function Library.find_labeled_item(items, needle, opts)
+    opts = opts or {}
+    local lower = opts.lower
+    if type(lower) ~= "function" then
+        lower = function(value)
+            if type(value) ~= "string" then
+                return ""
+            end
+            return value:lower()
+        end
+    end
+    needle = lower(needle)
+    if needle == "" then
+        return nil
+    end
+    local start_index = tonumber(opts.start_index) or 1
+    local start_tile = tonumber(opts.start_tile) or 1
+    if start_index < 1 then
+        start_index = 1
+    end
+    if start_tile < 1 then
+        start_tile = 1
+    end
+    local goto_letter = opts.goto_letter and true or false
+    for i = start_index, #(items or {}) do
+        local labels = Library.row_search_labels(items[i])
+        for n = 1, #labels do
+            local label = labels[n]
+            if i > start_index or label.tile >= start_tile then
+                local at = lower(label.text):find(needle, 1, true)
+                if at and (at == 1 or not goto_letter) then
+                    return i, label.tile
+                end
+            end
+        end
+    end
+end
+
+-- Keyboard shortcuts walk visible tiles left to right. Headers and other
+-- rows without a callback are skipped so a key still opens a chapter.
+function Library.shortcut_targets(page_indexes, items)
+    local targets = {}
+    items = items or {}
+    for i = 1, #(page_indexes or {}) do
+        local index = page_indexes[i]
+        local item = items[index]
+        if type(item) == "table" then
+            if item.kind == "covers" or item.kind == "choices" then
+                local tiles = item.tiles or {}
+                for n = 1, #tiles do
+                    if type(tiles[n]) == "table" and tiles[n].callback then
+                        targets[#targets + 1] = { index = index, tile = n }
+                    end
+                end
+            elseif item.callback then
+                targets[#targets + 1] = { index = index, tile = 1 }
+            end
+        end
+    end
+    return targets
 end
 
 -- Pack row heights into pages. A row taller than the page still occupies

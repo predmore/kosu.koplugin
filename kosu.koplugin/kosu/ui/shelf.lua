@@ -1,9 +1,14 @@
 --[[--
 Library shelf.
 
-Chapter lists stay text rows, with a thumbnail when a cover file exists.
-The library itself is a cover grid: category headers, then portrait tiles.
+The library is a cover grid: category headers, then portrait tiles.
 A missing cover is a letter tile until the file is downloaded.
+Opening a manga uses that same column count for chapter names, in short
+text cells rather than portrait tiles, so a long list does not spend a
+full row on every chapter. Continue, save, refresh, and the cover sit in
+a button grid under the title, the same way library actions do.
+The offline picker stays a text list, with a thumbnail when a cover file
+is set.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -24,6 +29,7 @@ local Menu = require("ui/widget/menu")
 local Size = require("ui/size")
 local TextWidget = require("ui/widget/textwidget")
 local UIManager = require("ui/uimanager")
+local util = require("util")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local CenterContainer = require("ui/widget/container/centercontainer")
@@ -380,6 +386,170 @@ function ShelfCoverRow:init()
     }
 end
 
+-- One chapter name, kept to a single text row so several fit across the
+-- screen. The frame fills the cell, so the label is centered inside it
+-- rather than by InputContainer alignment. Focus fills the cell so the
+-- border does not have to grow and push the row.
+local ChoiceTile = InputContainer:extend{
+    menu = nil,
+    entry = nil,
+    vertical_align = "center",
+}
+
+function ChoiceTile:init()
+    self.ges_events = {
+        TapSelect = {
+            GestureRange:new{
+                ges = "tap",
+                range = self.dimen,
+            },
+        },
+        HoldSelect = {
+            GestureRange:new{
+                ges = "hold",
+                range = self.dimen,
+            },
+        },
+    }
+    local inset = Size.padding.small
+    local gap = Size.span.horizontal_default
+    local border = Size.line.medium
+    local face = Font:getFace("cfont", self.menu.font_size or 22)
+    -- The frame strokes inside the cell. A badge wider than the leftover
+    -- width is ellipsized first so the title keeps a sliver and neither
+    -- paints into the next cell.
+    local inner = self.dimen.w - (border * 2) - (inset * 2)
+    if inner < 1 then
+        inner = 1
+    end
+    local min_title = 20
+    if min_title > inner then
+        min_title = inner
+    end
+    local mandatory = self.entry.mandatory
+    local mandatory_widget
+    local text_w = inner
+    if mandatory and mandatory ~= "" then
+        local badge_budget = inner - min_title - gap
+        if badge_budget < 1 then
+            badge_budget = 1
+        end
+        mandatory_widget = TextWidget:new{
+            text = tostring(mandatory),
+            face = Font:getFace("cfont", math.max(12, (self.menu.font_size or 22) - 4)),
+            max_width = badge_budget,
+            fgcolor = self.entry.dim and Blitbuffer.COLOR_DARK_GRAY or nil,
+        }
+        local mandatory_w = mandatory_widget:getSize().w
+        if mandatory_w > badge_budget then
+            mandatory_w = badge_budget
+        end
+        text_w = inner - gap - mandatory_w
+        if text_w < 1 then
+            text_w = 1
+        end
+    end
+    local widgets = {
+        align = "center",
+        HorizontalSpan:new{ width = inset },
+        TextWidget:new{
+            text = self.entry.text or "",
+            face = face,
+            max_width = text_w,
+            padding = 0,
+        },
+    }
+    if mandatory_widget then
+        widgets[#widgets + 1] = HorizontalSpan:new{ width = gap }
+        widgets[#widgets + 1] = mandatory_widget
+    end
+    local label = HorizontalGroup:new(widgets)
+    local inner_h = self.dimen.h - (border * 2)
+    if inner_h < 1 then
+        inner_h = 1
+    end
+    local pad = math.floor((inner_h - label:getSize().h) / 2)
+    if pad < 0 then
+        pad = 0
+    end
+    self._frame = FrameContainer:new{
+        width = self.dimen.w,
+        height = self.dimen.h,
+        padding = 0,
+        margin = 0,
+        bordersize = border,
+        color = Blitbuffer.COLOR_BLACK,
+        background = Blitbuffer.COLOR_WHITE,
+        VerticalGroup:new{
+            VerticalSpan:new{ width = pad },
+            label,
+        },
+    }
+    self[1] = self._frame
+end
+
+function ChoiceTile:onTapSelect()
+    self.menu:onMenuSelect(self.entry)
+    return true
+end
+
+function ChoiceTile:onHoldSelect()
+    self.menu:onMenuHold(self.entry)
+    return true
+end
+
+function ChoiceTile:onFocus()
+    if self._frame then
+        self._frame.background = Blitbuffer.COLOR_LIGHT_GRAY
+    end
+    return true
+end
+
+function ChoiceTile:onUnfocus()
+    if self._frame then
+        self._frame.background = Blitbuffer.COLOR_WHITE
+    end
+    return true
+end
+
+local ShelfChoiceRow = InputContainer:extend{
+    menu = nil,
+    entry = nil,
+}
+
+function ShelfChoiceRow:init()
+    local entries = self.entry.tiles or {}
+    local pad = self.pad
+    local gap = self.gap
+    local widgets = {
+        align = "center",
+        HorizontalSpan:new{ width = pad },
+    }
+    self.tiles = {}
+    for i = 1, #entries do
+        if i > 1 then
+            widgets[#widgets + 1] = HorizontalSpan:new{ width = gap }
+        end
+        local tile = ChoiceTile:new{
+            entry = entries[i],
+            menu = self.menu,
+            dimen = Geom:new{ w = self.cell_w, h = self.dimen.h },
+            show_parent = self.show_parent,
+        }
+        self.tiles[#self.tiles + 1] = tile
+        widgets[#widgets + 1] = tile
+    end
+    self[1] = FrameContainer:new{
+        width = self.dimen.w,
+        height = self.dimen.h,
+        padding = 0,
+        margin = 0,
+        bordersize = 0,
+        background = Blitbuffer.COLOR_WHITE,
+        HorizontalGroup:new(widgets),
+    }
+end
+
 local ShelfMenu = Menu:extend{
     name = "kosu_shelf",
 }
@@ -512,14 +682,34 @@ function ShelfMenu:_recalculateDimen(no_recalculate_dimen)
     end
 end
 
+-- Title-bar buttons already have key bindings on a Kindle, so Menu skips
+-- them. The action buttons do not, and a Kindle 4 has no touch screen.
+-- Few-key devices cannot move focus sideways, so each button is its own row.
+function ShelfMenu:_toolbar_focus_rows()
+    local rows = self._toolbar_focus
+    if type(rows) ~= "table" then
+        return {}
+    end
+    if not Device:hasFewKeys() then
+        return rows
+    end
+    local vertical = {}
+    for i = 1, #rows do
+        local buttons = rows[i]
+        if type(buttons) == "table" then
+            for j = 1, #buttons do
+                vertical[#vertical + 1] = { buttons[j] }
+            end
+        end
+    end
+    return vertical
+end
+
 function ShelfMenu:mergeTitleBarIntoLayout()
     local before = #self.layout
     Menu.mergeTitleBarIntoLayout(self)
-    local rows = self._toolbar_focus
-    if type(rows) ~= "table" or #rows == 0 then
-        return
-    end
-    if Device:hasSymKey() or Device:hasScreenKB() then
+    local rows = self:_toolbar_focus_rows()
+    if #rows == 0 then
         return
     end
     local added = #self.layout - before
@@ -529,6 +719,21 @@ function ShelfMenu:mergeTitleBarIntoLayout()
     if self.selected then
         self.selected.y = self.selected.y + #rows
     end
+end
+
+function ShelfMenu:_packed_grid()
+    return self.cover_grid or self.choice_grid
+end
+
+function ShelfMenu:_choice_metrics()
+    local width = self.inner_dimen and self.inner_dimen.w or self.dimen.w
+    local text_h = self.item_dimen and self.item_dimen.h or scaled(46)
+    return Library.choice_metrics(width, {
+        columns = self.grid_columns,
+        pad = scaled(10),
+        gap = scaled(8),
+        text_h = text_h,
+    })
 end
 
 function ShelfMenu:_grid_metrics()
@@ -555,7 +760,7 @@ function ShelfMenu:_assign_heights(metrics)
         local height = metrics.text_h
         if item.kind == "header" then
             height = metrics.header_h
-        elseif item.kind == "covers" then
+        elseif item.kind == "covers" or item.kind == "choices" then
             height = metrics.row_h
         end
         item.height = height
@@ -565,7 +770,7 @@ function ShelfMenu:_assign_heights(metrics)
 end
 
 function ShelfMenu:getPageNumber(item_number)
-    if self.cover_grid and type(self.page_items) == "table" and #self.page_items > 0 then
+    if self:_packed_grid() and type(self.page_items) == "table" and #self.page_items > 0 then
         if not item_number or item_number == 0 or #self.item_table == 0 then
             return 1
         end
@@ -577,6 +782,114 @@ function ShelfMenu:getPageNumber(item_number)
         return #self.page_items
     end
     return Menu.getPageNumber(self, item_number)
+end
+
+local function lower_text(value)
+    if type(value) ~= "string" then
+        return ""
+    end
+    local lowered = util.stringLower(value)
+    if type(lowered) ~= "string" then
+        return value:lower()
+    end
+    return lowered
+end
+
+-- Stock search assumes every row has .text. A grid row does not, and
+-- stringLower(nil) throws. Match a header or any tile, then focus that cell.
+function ShelfMenu:goToMenuItemMatching(search_string, goto_letter)
+    if not self:_packed_grid() then
+        return Menu.goToMenuItemMatching(self, search_string, goto_letter)
+    end
+    local lowered = lower_text(search_string)
+    local start_index = 1
+    local start_tile = 1
+    if self.search_index and self.search_string == lowered then
+        start_index = self.search_index
+        start_tile = (self.search_tile or 1) + 1
+    end
+    local index, tile = Library.find_labeled_item(self.item_table, lowered, {
+        start_index = start_index,
+        start_tile = start_tile,
+        goto_letter = goto_letter,
+        lower = lower_text,
+    })
+    if not index then
+        return
+    end
+    if not goto_letter then
+        self.search_string = lowered
+        self.search_index = index
+        self.search_tile = tile
+    end
+    self.itemnumber = index
+    self._focus_tile = tile
+    self:onGotoPage(self:getPageNumber(index))
+end
+
+-- Q/W/E used to open the nth menu row. On a grid that index is a whole
+-- row with no callback, so the key was consumed and did nothing.
+function ShelfMenu:onSelectByShortCut(_, keyevent)
+    if not self:_packed_grid() then
+        return Menu.onSelectByShortCut(self, _, keyevent)
+    end
+    local indexes = self.page_items and self.page_items[self.page] or {}
+    local targets = Library.shortcut_targets(indexes, self.item_table)
+    for k, shortcut in ipairs(self.item_shortcuts or {}) do
+        if shortcut == keyevent.key then
+            local target = targets[k]
+            if target then
+                local item = self.item_table[target.index]
+                local entry = item
+                if item and (item.kind == "covers" or item.kind == "choices") then
+                    entry = item.tiles and item.tiles[target.tile]
+                end
+                if entry then
+                    self:onMenuSelect(entry)
+                end
+            end
+            break
+        end
+    end
+    return true
+end
+
+-- select_number is a row on this page, not a flat cell. Stock mosaic math
+-- uses the first row's column count for every row, which highlights the
+-- wrong chapter after a search.
+function ShelfMenu:updatePageInfo(select_number)
+    if not self:_packed_grid() then
+        self._focus_tile = nil
+        return Menu.updatePageInfo(self, select_number)
+    end
+    local focused = self.itemnumber and self.itemnumber > 0
+    local tile = 1
+    if focused then
+        tile = self._focus_tile or 1
+    end
+    self._focus_tile = nil
+    local saved_rows = {}
+    for i = 1, #self.layout do
+        saved_rows[i] = self.layout[i]
+        self.layout[i] = { saved_rows[i][1] }
+    end
+    Menu.updatePageInfo(self, select_number)
+    for i = 1, #saved_rows do
+        self.layout[i] = saved_rows[i]
+    end
+    if tile <= 1 or not self.selected then
+        return
+    end
+    local row = self.layout[self.selected.y]
+    if not row then
+        return
+    end
+    if tile > #row then
+        tile = #row
+    end
+    local FocusManager = require("ui/widget/focusmanager")
+    local flags = focused and FocusManager.FORCED_FOCUS or FocusManager.FOCUS_ONLY_ON_NT
+    self:moveFocusTo(tile, self.selected.y, flags)
 end
 
 function ShelfMenu:_append_row(row, focus_widgets)
@@ -622,6 +935,31 @@ function ShelfMenu:_draw_indexed(index, item, metrics)
         self:_append_row(row, row.tiles)
         return
     end
+    if item.kind == "choices" then
+        local columns = metrics.columns
+        local count = #(item.tiles or {})
+        local cell_w = metrics.cell_w
+        if count > columns then
+            columns = count
+            local inner = self.item_dimen.w - (metrics.pad * 2)
+            cell_w = math.floor((inner - metrics.gap * (count - 1)) / count)
+            if cell_w < 1 then
+                cell_w = 1
+            end
+        end
+        local row = ShelfChoiceRow:new{
+            entry = item,
+            menu = self,
+            columns = columns,
+            pad = metrics.pad,
+            gap = metrics.gap,
+            cell_w = cell_w,
+            dimen = Geom:new{ w = self.item_dimen.w, h = item.height },
+            show_parent = self.show_parent,
+        }
+        self:_append_row(row, row.tiles)
+        return
+    end
     local row = ShelfRow:new{
         entry = item,
         menu = self,
@@ -644,8 +982,8 @@ function ShelfMenu:updateItems(select_number, no_recalculate_dimen)
     end
     self:_recalculateDimen(no_recalculate_dimen)
 
-    if self.cover_grid then
-        local metrics = self:_grid_metrics()
+    if self:_packed_grid() then
+        local metrics = self.cover_grid and self:_grid_metrics() or self:_choice_metrics()
         local heights = self:_assign_heights(metrics)
         self.page_items = Library.pack_pages(heights, self.available_height or metrics.row_h)
         self.page_num = #self.page_items
