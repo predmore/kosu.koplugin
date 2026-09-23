@@ -1238,6 +1238,85 @@ local appended = Library.store_page(refreshed, {
 }, true, 12)
 same(#appended.mangas, 3, "more manga appends a page")
 same(appended.chapter_lists["4"][1].id, 9, "append keeps saved chapter lists")
+
+-- A saved shelf stays whole while later pages arrive. The title that sorts
+-- past the first page is how World's End Harem was missing from Kobo.
+local kobo = { { id = 1, name = "Kobo", order = 1 } }
+local fill = Library.begin_fill({
+    { id = 441, title = "One Piece", category_ids = { 1 } },
+    { id = 6703, title = "Berserk", category_ids = { 1 } },
+})
+local first_page = Library.accept_fill_page(fill, {
+    mangas = {
+        { id = 441, title = "One Piece", category_ids = { 1 } },
+        { id = 6703, title = "Berserk", category_ids = { 1 } },
+    },
+    has_next = true,
+    categories = kobo,
+})
+same(#first_page.mangas, 2, "the first page does not shrink the saved shelf")
+same(first_page.has_next, true, "a partial server page still has more")
+same(first_page.offset, 2, "the next offset counts server rows")
+local filled = Library.accept_fill_page(fill, {
+    mangas = { { id = 19615, title = "World's End Harem", category_ids = { 1 } } },
+    has_next = false,
+    categories = kobo,
+})
+same(#filled.mangas, 3, "the last page adds the title past the first page")
+same(filled.has_next, false, "the finished walk has no more pages")
+same(filled.mangas[3].id, 19615, "the late title is the one the server just sent")
+local kobo_section = Library.group_by_category(filled.mangas, kobo)
+same(kobo_section[1].mangas[3].title, "World's End Harem", "the late title lands in its category")
+
+local refreshing = Library.begin_fill({
+    { id = 1, title = "Old", category_ids = { 1 } },
+    { id = 2, title = "Later", category_ids = { 1 } },
+})
+local refreshed_page = Library.accept_fill_page(refreshing, {
+    mangas = { { id = 1, title = "New", category_ids = { 1 } } },
+    has_next = true,
+})
+same(refreshed_page.mangas[1].title, "New", "a server page replaces the saved copy of that title")
+same(refreshed_page.mangas[2].title, "Later", "a saved title the page did not include stays until the walk ends")
+local removed = Library.accept_fill_page(refreshing, {
+    mangas = {},
+    has_next = false,
+})
+same(#removed.mangas, 1, "a finished walk drops a title the server no longer has")
+same(removed.mangas[1].id, 1, "the finished walk keeps the server title")
+
+local stalled = Library.begin_fill({ { id = 2, title = "Kept" } })
+Library.accept_fill_page(stalled, {
+    mangas = { { id = 1, title = "Alpha" } },
+    has_next = true,
+})
+local repeated = Library.accept_fill_page(stalled, {
+    mangas = { { id = 1, title = "Alpha" } },
+    has_next = true,
+})
+check(stalled.stalled, "a page that adds nothing stops the walk")
+same(repeated.offset, 1, "a repeated page does not skip the next offset")
+same(#repeated.mangas, 2, "a stalled walk keeps saved titles")
+same(repeated.has_next, true, "a stalled walk can be asked to continue")
+
+local capped = Library.begin_fill({ { id = 9, title = "Kept" } })
+capped.page_limit = 1
+local limited = Library.accept_fill_page(capped, {
+    mangas = { { id = 1, title = "Alpha" } },
+    has_next = true,
+})
+check(capped.stalled, "the page cap stops a walk that never ends")
+same(#limited.mangas, 2, "the page cap keeps saved titles")
+same(limited.offset, 1, "the page cap still advances past the page it accepted")
+
+local cleared = Library.accept_fill_page(Library.begin_fill({
+    { id = 4, title = "Gone" },
+}), {
+    mangas = {},
+    has_next = false,
+})
+same(#cleared.mangas, 0, "an empty server library clears the saved shelf")
+same(Library.fill_offset(nil), 0, "a missing fill has no offset")
 same(Paths.chapter_index("/data/cache/kosu", "s1"), "/data/cache/kosu/pages/s1/chapters.lua", "chapter index path")
 
 local precache_chapters = {

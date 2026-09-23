@@ -83,6 +83,35 @@ function Exit.library_refresh_applies(request, active_server_id, open_menu, late
     return request.menu == open_menu
 end
 
+-- The shelf is not the screen the user is looking at. A library walk must
+-- not fetch, paint, or open a dialog until these are gone.
+function Exit.shelf_is_covered(front)
+    if type(front) ~= "table" then
+        return false
+    end
+    return front.reader == true
+        or front.chapters == true
+        or front.precache == true
+        or front.servers == true
+end
+
+-- Resume only the walk for this server, and only when it has not finished.
+function Exit.fill_can_resume(fill, server_id)
+    if type(fill) ~= "table" or server_id == nil or fill.server_id ~= server_id then
+        return false
+    end
+    if fill.done and not fill.stalled then
+        return false
+    end
+    return true
+end
+
+-- Next/previous chapter closes the pager only to open another one. That
+-- close is not a return to the shelf, so the library walk stays paused.
+function Exit.reader_close_releases_library(handoff)
+    return handoff ~= true
+end
+
 -- `want_list` is true after delete, where the servers screen should come
 -- back once the shelf matches. A prompt or a stale fetch stays in front.
 function Exit.reopen_servers(outcome, want_list)

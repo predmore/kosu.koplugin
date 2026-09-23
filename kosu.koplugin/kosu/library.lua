@@ -103,6 +103,77 @@ function Library.merge_page(existing, incoming)
     return merged
 end
 
+-- Stop a library walk that never reports a last page.
+Library.FILL_PAGE_LIMIT = 100
+
+-- `cached` stays on the shelf until the server walk finishes. The first
+-- page must not replace a saved library with a shorter list: a title that
+-- sorts past the first page would disappear until that page arrived.
+-- The next request offset counts server rows, not titles currently shown.
+function Library.begin_fill(cached)
+    local copy = {}
+    for i = 1, #(cached or {}) do
+        copy[i] = cached[i]
+    end
+    return {
+        cached = copy,
+        fetched = {},
+        offset = 0,
+        pages = 0,
+        done = false,
+        stalled = false,
+    }
+end
+
+function Library.fill_offset(fill)
+    if type(fill) ~= "table" then
+        return 0
+    end
+    return fill.offset or 0
+end
+
+function Library.accept_fill_page(fill, page)
+    page = page or {}
+    local rows = page.mangas or {}
+    local before = #fill.fetched
+    fill.fetched = Library.merge_page(fill.fetched, rows)
+    local grew = #fill.fetched > before
+    local limit = fill.page_limit or Library.FILL_PAGE_LIMIT
+    if limit < 1 then
+        limit = 1
+    end
+    fill.stalled = false
+    if page.has_next ~= true then
+        fill.done = true
+        fill.offset = (fill.offset or 0) + #rows
+        fill.pages = (fill.pages or 0) + 1
+    elseif not grew then
+        -- The same rows came back. Leave the offset so a retry asks again
+        -- instead of skipping ahead.
+        fill.done = true
+        fill.stalled = true
+    elseif (fill.pages or 0) + 1 >= limit then
+        fill.done = true
+        fill.stalled = true
+        fill.offset = (fill.offset or 0) + #rows
+        fill.pages = (fill.pages or 0) + 1
+    else
+        fill.done = false
+        fill.offset = (fill.offset or 0) + #rows
+        fill.pages = (fill.pages or 0) + 1
+    end
+    local mangas = fill.fetched
+    if not fill.done or fill.stalled then
+        mangas = Library.merge_page(fill.fetched, fill.cached)
+    end
+    return {
+        mangas = mangas,
+        categories = page.categories,
+        has_next = (not fill.done) or fill.stalled,
+        offset = fill.offset or 0,
+    }
+end
+
 local SHELF_SORTS = {
     title = true,
     title_desc = true,

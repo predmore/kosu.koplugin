@@ -78,6 +78,9 @@ function App:_menu(title, items)
         title_bar_fm_style = true,
     }
     UIManager:show(menu)
+    if self._arm_menu then
+        self._arm_menu(menu)
+    end
     return menu
 end
 
@@ -104,6 +107,9 @@ function App:_shelf(title, items, opts)
         library_toolbar = opts.library_toolbar,
     }
     UIManager:show(menu)
+    if self._arm_menu then
+        self._arm_menu(menu)
+    end
     return menu
 end
 
@@ -431,8 +437,16 @@ function App:_server_actions(server)
                                 UIManager:close(self._servers_menu)
                                 self._servers_menu = nil
                             end
-                            if Exit.reopen_servers(self:_replace_open_library(), true) then
-                                self:open_servers()
+                            -- The list comes back only after the replacement
+                            -- shelf's walk has succeeded. An in-flight walk
+                            -- returns "deferred" and opens the list itself.
+                            self._servers_after_library = true
+                            local outcome = self:_replace_open_library()
+                            if outcome ~= "deferred" then
+                                self._servers_after_library = nil
+                                if Exit.reopen_servers(outcome, true) then
+                                    self:open_servers()
+                                end
                             end
                         end
                     )
@@ -634,11 +648,20 @@ function App:_replace_open_library()
         return "closed"
     end
     local cached = self:_cached_library(server.id)
+    local online = self:_is_online()
     if cached then
-        if self:_show_library(server, cached, true) then
-            return "prompt"
+        if not online then
+            -- Drop any walk from the previous server. Resuming it here would
+            -- fold this server's pages into that server's rows.
+            self:_stop_library_fill()
+            local alert = self:_show_library(server, cached, true)
+            return alert and "prompt" or "ready"
         end
-        return "ready"
+        -- Paint the saved shelf, then walk every server page. Progress and
+        -- covers wait until that walk finishes so a later page is not stuck
+        -- behind the cover download.
+        self:_show_library(server, cached, true, { quiet = true, filling = true })
+        return self:_fill_library({ followup = true })
     end
     -- The grid has to show this server before any fetch. A fetch that waits
     -- for Wi-Fi, or fails with no cache, must not leave the previous server up.
@@ -646,16 +669,15 @@ function App:_replace_open_library()
         mangas = {},
         categories = {},
         has_next = false,
-    }, true, { quiet = true })
-    local result = self:_refresh_library()
-    if result == "ready" then
-        return "ready"
-    end
-    return "prompt"
+    }, true, { quiet = true, filling = true })
+    return self:_fill_library({ busy_first = true, followup = true })
 end
 
 function App:open_library()
     -- Drop any previous menu object. It may already have been closed.
+    self._servers_after_library = nil
+    self:_invalidate_library_request()
+    self._library_fill = nil
     self._library = nil
     local server = Settings.active(self.settings)
     if not server then
@@ -664,105 +686,314 @@ function App:open_library()
     end
     local cached = self:_cached_library(server.id)
     if cached then
-        self:_show_library(server, cached, true)
+        local online = self:_is_online()
+        -- Saved titles paint first. When the network is already up, the
+        -- remaining server pages follow without another tap. Covers and
+        -- progress sync run after the walk, so they do not hold the list back.
+        self:_show_library(server, cached, true, {
+            filling = online,
+            quiet = online,
+        })
+        if online then
+            self:_fill_library({ followup = true })
+        end
         return
     end
-    self:_refresh_library()
+    self:_show_library(server, {
+        mangas = {},
+        categories = {},
+        has_next = false,
+    }, true, { quiet = true, filling = true })
+    self:_fill_library({ busy_first = true, followup = true })
 end
 
-function App:_refresh_library()
+function App:_library_covered()
+    return Exit.shelf_is_covered({
+        reader = self._reader_open == true,
+        chapters = self._chapters_menu ~= nil,
+        precache = self._precache_menu ~= nil,
+        servers = self._servers_menu ~= nil,
+    })
+end
+
+function App:_stop_library_fill()
     self:_invalidate_library_request()
+    self._library_fill = nil
+    self._library_fill_step = nil
+    self._library_fill_paused = false
+    self._library_finish_pending = nil
+    self._library_error = nil
+    self._library_paint_pending = nil
+end
+
+function App:_release_reader()
+    self._reader_handoff = false
+    if not self._reader_open then
+        return
+    end
+    self._reader_open = false
+    self:_flush_library_paint()
+end
+
+function App:_settle_servers_after_fill(outcome)
+    if not self._servers_after_library then
+        return
+    end
+    self._servers_after_library = nil
+    if Exit.reopen_servers(outcome, true) then
+        self:open_servers()
+    end
+end
+
+function App:_paint_library(opts)
+    if self:_library_covered() then
+        self._library_paint_pending = opts or { keep_place = true }
+        return
+    end
+    self._library_paint_pending = nil
+    self:_render_library(opts)
+end
+
+-- The shelf is marked dirty by render. Flush it before the next request so
+-- the saved list is on screen while that request runs.
+function App:_repaint_now()
+    local UIManager = require("ui/uimanager")
+    if UIManager.forceRePaint then
+        UIManager:forceRePaint()
+    end
+end
+
+function App:_flush_library_paint()
+    if self:_library_covered() or not self._library or not self._library.menu then
+        return
+    end
+    if self._library_error then
+        local err = self._library_error
+        self._library_error = nil
+        Dialogs.error(err.code, err.detail)
+        self:_settle_servers_after_fill("error")
+    end
+    if self._library_finish_pending then
+        local followup = self._library_finish_pending == "followup"
+        self._library_finish_pending = nil
+        self._library_paint_pending = nil
+        self:_finish_library_fill(followup)
+    elseif self._library_paint_pending then
+        local opts = self._library_paint_pending
+        self._library_paint_pending = nil
+        self:_render_library(opts)
+    end
+    if self._library_fill_paused and self._library.filling and self._library_fill_step then
+        self._library_fill_paused = false
+        local UIManager = require("ui/uimanager")
+        UIManager:scheduleIn(0, self._library_fill_step)
+    end
+end
+
+function App:_finish_library_fill()
+    local state = self._library
+    if not state then
+        return
+    end
+    state.filling = false
+    local fill = self._library_fill
+    if self:_library_covered() then
+        self._library_finish_pending = true
+        self._library_paint_pending = { keep_place = true }
+        return
+    end
+    self:_paint_library({ keep_place = true })
+    self:_repaint_now()
+    -- Delete asked for the server list. Open it before progress and covers,
+    -- which wait until the shelf is in front again.
+    if self._servers_after_library then
+        self._library_finish_pending = true
+        self:_settle_servers_after_fill("ready")
+        return
+    end
+    if fill and fill.followup then
+        fill.followup = false
+        self:_after_library_shown()
+        return
+    end
+    state.covers_warmed = false
+    self:_warm_covers()
+end
+
+-- Walk every library page. The shelf already showing stays up: each page is
+-- folded in, and the saved list is dropped only when the server walk ends.
+function App:_fill_library(opts)
+    opts = opts or {}
     local server = Settings.active(self.settings)
+    if not server or not self._library or not self._library.menu then
+        return "stale"
+    end
+    if self._library.server and self._library.server.id ~= server.id then
+        return "stale"
+    end
+    self:_invalidate_library_request()
+    self._library_error = nil
+    self._library_finish_pending = nil
+    self._library_paint_pending = nil
+    self._library_fill_paused = false
+    if opts.resume and not Exit.fill_can_resume(self._library_fill, server.id) then
+        opts.resume = false
+    end
+    if not opts.resume then
+        self._library_fill = Library.begin_fill(self._library.mangas)
+    end
+    local fill = self._library_fill
+    if not fill then
+        return "stale"
+    end
+    if opts.resume and fill.stalled then
+        fill.stalled = false
+        fill.done = false
+        fill.pages = 0
+    end
+    fill.server_id = server.id
+    if opts.followup then
+        fill.followup = true
+    end
     local request = {
         id = self._library_request_id,
-        server_id = server and server.id,
-        menu = self._library and self._library.menu,
+        server_id = server.id,
+        menu = self._library.menu,
     }
-    local outcome
-    local function run()
-        if not self:_library_refresh_current(request) then
-            outcome = "stale"
-            return
-        end
-        if not self:_online(run) then
-            if not outcome then
-                outcome = "deferred"
-            end
-            return
-        end
-        if not self:_library_refresh_current(request) then
-            outcome = "stale"
-            return
-        end
-        local page, err, detail = Dialogs.busy(_("Loading library…"), function()
-            local client, client_err = self:_client()
-            if not client then
-                return nil, client_err
-            end
-            return client:library(0)
-        end)
-        if not self:_library_refresh_current(request) then
-            outcome = "stale"
-            return
-        end
-        server = Settings.active(self.settings)
-        if not page then
-            local cached = server and self:_cached_library(server.id)
-            if cached then
-                outcome = self:_show_library(server, cached, true) and "prompt" or "ready"
-            else
-                Dialogs.error(err, detail)
-                outcome = "error"
-            end
-            return
-        end
-        if not server then
-            outcome = "stale"
-            return
-        end
-        local stored = self:_store_library(server.id, page, false)
-        if not self:_library_refresh_current(request) then
-            outcome = "stale"
-            return
-        end
-        outcome = self:_show_library(server, stored, false) and "prompt" or "ready"
+    local already_filling = self._library.filling
+    self._library.filling = true
+    if not already_filling then
+        self:_paint_library({ keep_place = true })
     end
-    run()
-    return outcome
-end
 
-function App:_library_more()
-    local state = self._library
-    if not state or not state.has_next then
-        return
-    end
-    local function run()
-        if not self:_online(run) then
+    local function step()
+        if not self:_library_refresh_current(request) or self._library_fill ~= fill then
             return
         end
-        local offset = #state.mangas
-        local page, err, detail = Dialogs.busy(_("Loading library…"), function()
+        if self:_library_covered() then
+            self._library_fill_paused = true
+            return
+        end
+        if not self:_online(step) then
+            if self._library and self._library_fill == fill then
+                self._library.filling = false
+                self:_paint_library({ keep_place = true })
+            end
+            return
+        end
+        if not self:_library_refresh_current(request) or self._library_fill ~= fill then
+            return
+        end
+        local offset = Library.fill_offset(fill)
+        local function fetch()
             local client, client_err = self:_client()
             if not client then
                 return nil, client_err
             end
             return client:library(offset)
-        end)
-        if not page then
-            Dialogs.error(err, detail)
+        end
+        local shelf_empty = #(self._library.mangas or {}) == 0
+        local page, err, detail
+        if opts.busy_first and shelf_empty and offset == 0 then
+            opts.busy_first = false
+            page, err, detail = Dialogs.busy(_("Loading library…"), fetch)
+        else
+            local ok, a, b, c = pcall(fetch)
+            if not ok then
+                page, err, detail = nil, "error", tostring(a)
+            else
+                page, err, detail = a, b, c
+            end
+        end
+        if not self:_library_refresh_current(request) or self._library_fill ~= fill then
             return
         end
-        local server = Settings.active(self.settings)
-        local stored = self:_store_library(server.id, page, true)
-        state.mangas = stored.mangas
-        state.categories = stored.categories
-        state.has_next = stored.has_next
-        state.offline = false
-        state.covers_warmed = false
-        self:_render_library()
-        self:_after_library_shown()
+        server = Settings.active(self.settings)
+        if not page then
+            if self._library then
+                self._library.filling = false
+                if not fill.done then
+                    self._library.has_next = true
+                end
+            end
+            if self:_library_covered() then
+                self._library_error = { code = err, detail = detail }
+                self._library_paint_pending = { keep_place = true }
+                return
+            end
+            self:_paint_library({ keep_place = true })
+            Dialogs.error(err, detail)
+            self:_settle_servers_after_fill("error")
+            return
+        end
+        if not server or not self._library or self._library.server.id ~= server.id then
+            return
+        end
+        local folded = Library.accept_fill_page(fill, page)
+        local stored = self:_store_library(server.id, folded, false)
+        if not self:_library_refresh_current(request) or self._library_fill ~= fill then
+            return
+        end
+        if not self._library or self._library.server.id ~= server.id then
+            return
+        end
+        self._library.mangas = stored.mangas
+        self._library.categories = stored.categories
+        self._library.has_next = stored.has_next and true or false
+        self._library.offline = false
+        self._library.filling = not fill.done
+        if fill.done then
+            self:_finish_library_fill()
+            return
+        end
+        self:_paint_library({ keep_place = true })
+        self:_repaint_now()
+        local UIManager = require("ui/uimanager")
+        UIManager:scheduleIn(0, step)
     end
-    run()
+
+    self._library_fill_step = step
+    local function start()
+        if not self:_library_refresh_current(request) or self._library_fill ~= fill then
+            return "stale"
+        end
+        self:_repaint_now()
+        if not self:_online(start) then
+            if self._library and self._library_fill == fill then
+                self._library.filling = false
+                self:_paint_library({ keep_place = true })
+                self:_repaint_now()
+            end
+            return "deferred"
+        end
+        local UIManager = require("ui/uimanager")
+        UIManager:scheduleIn(0, step)
+        -- Not "ready": the walk has only been queued. Delete waits for it
+        -- to finish before opening the server list.
+        return "deferred"
+    end
+    return start()
+end
+
+function App:_refresh_library()
+    if not (self._library and self._library.menu) then
+        self:open_library()
+        return
+    end
+    return self:_fill_library({ busy_first = true, followup = true })
+end
+
+function App:_library_more()
+    local state = self._library
+    if not state or not state.has_next or state.filling then
+        return
+    end
+    local server_id = state.server and state.server.id
+    if Exit.fill_can_resume(self._library_fill, server_id) then
+        self:_fill_library({ resume = true, busy_first = true, followup = true })
+        return
+    end
+    self:_fill_library({ busy_first = true, followup = true })
 end
 
 function App:_show_library(server, bucket, offline, opts)
@@ -781,6 +1012,7 @@ function App:_show_library(server, bucket, offline, opts)
         category_id = category_id,
         menu = previous and previous.menu or nil,
         covers_warmed = false,
+        filling = opts.filling and true or false,
     }
     self:_render_library()
     if opts.quiet then
@@ -806,7 +1038,7 @@ function App:_after_library_shown()
         end
         -- Continue's page label is taken from progress, which sync may adopt.
         if self._library == state then
-            self:_render_library()
+            self:_render_library({ keep_place = true })
         end
     end
     self:_warm_covers()
@@ -838,7 +1070,7 @@ function App:_warm_covers()
         end
     end)
     if self._library == state then
-        self:_render_library()
+        self:_render_library({ keep_place = true })
     end
 end
 
@@ -1097,7 +1329,8 @@ function App:_library_toolbar(view, state)
     }
 end
 
-function App:_render_library()
+function App:_render_library(opts)
+    opts = opts or {}
     local state = self._library
     local progress = self:_progress_map(state.server)
     local lists = {}
@@ -1156,7 +1389,9 @@ function App:_render_library()
     end
     if #shown == 0 then
         local empty
-        if view.unread_only and state.category_id then
+        if state.filling then
+            empty = _("Loading library…")
+        elseif view.unread_only and state.category_id then
             empty = _("No unread manga in this category.")
         elseif view.unread_only then
             empty = _("No unread manga.")
@@ -1170,7 +1405,7 @@ function App:_render_library()
             callback = function() end,
         }
     end
-    if state.has_next then
+    if state.has_next and not state.filling then
         items[#items + 1] = {
             text = _("More manga"),
             callback = function()
@@ -1179,11 +1414,28 @@ function App:_render_library()
         }
     end
     local title = state.offline and _("Library (saved)") or _("Library")
+    local kept_page = nil
+    if opts.keep_place and state.menu then
+        kept_page = state.menu.page
+    end
     if state.menu and state.menu.switchItemTable then
         state.menu.cover_grid = true
         state.menu.grid_columns = columns
         state.menu.library_toolbar = toolbar
         state.menu = self:_replace_menu(state.menu, title, items)
+        if kept_page and kept_page > 1 and state.menu and state.menu.updateItems then
+            local last = state.menu.page_num
+            if type(last) ~= "number" or last < 1 then
+                last = kept_page
+            end
+            if kept_page > last then
+                kept_page = last
+            end
+            if kept_page > 1 then
+                state.menu.page = kept_page
+                state.menu:updateItems()
+            end
+        end
     else
         state.menu = self:_shelf(title, items, {
             cover_grid = true,
@@ -1616,12 +1868,17 @@ function App:_save_chapter(server, dir, manifest)
 end
 
 function App:_show_reader(server, session, manifest, dir, manga, chapters)
+    self._reader_attempt = (self._reader_attempt or 0) + 1
     local UIManager = require("ui/uimanager")
     local neighbors = Library.neighbors(chapters or {}, session.chapter_id)
     local reader
     local function after_close(other)
+        self._reader_handoff = true
+        UIManager:close(reader)
         UIManager:nextTick(function()
-            self:open_chapter(manga, other, chapters)
+            if not self:open_chapter(manga, other, chapters) then
+                self:_release_reader()
+            end
         end)
     end
     reader = Reader:new{
@@ -1638,8 +1895,16 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
             self:_touch(server, session, index, opening and true or false)
         end,
         on_close = function()
+            local release = Exit.reader_close_releases_library(self._reader_handoff)
+            self._reader_handoff = false
+            if release then
+                self._reader_open = false
+            end
             local record = self:_touch(server, session, session.index, true)
             self:_push_one(record)
+            if release then
+                self:_flush_library_paint()
+            end
         end,
         on_finished = function()
             if not neighbors.next then
@@ -1647,7 +1912,6 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
                 return
             end
             Dialogs.confirm(_("Open the next chapter?"), _("Next chapter"), function()
-                UIManager:close(reader)
                 after_close(neighbors.next)
             end)
         end,
@@ -1656,7 +1920,6 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
                 return
             end
             Dialogs.confirm(_("Open the previous chapter?"), _("Previous chapter"), function()
-                UIManager:close(reader)
                 after_close(neighbors.previous)
             end)
         end,
@@ -1665,17 +1928,16 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
         end,
         open_previous = function()
             if neighbors.previous then
-                UIManager:close(reader)
                 after_close(neighbors.previous)
             end
         end,
         open_next = function()
             if neighbors.next then
-                UIManager:close(reader)
                 after_close(neighbors.next)
             end
         end,
     }
+    self._reader_open = true
     UIManager:show(reader)
 end
 
@@ -1684,12 +1946,12 @@ function App:open_chapter(manga, chapter, chapters, opts)
     local server = Settings.active(self.settings)
     if not server then
         Dialogs.error("no_server")
-        return
+        return false
     end
     local dir, dir_err = Paths.chapter_dir(self.storage.cache_root, server.id, chapter.id)
     if not dir then
         Dialogs.error(dir_err)
-        return
+        return false
     end
     self.storage:ensure_dir(dir)
     local manifest = self:_manifest(dir)
@@ -1704,7 +1966,7 @@ function App:open_chapter(manga, chapter, chapters, opts)
         end
         if not pages or #pages == 0 then
             Dialogs.error("no_pages")
-            return
+            return false
         end
         local prefer_index = nil
         if trust_start then
@@ -1754,9 +2016,10 @@ function App:open_chapter(manga, chapter, chapters, opts)
         end
         if not first_path then
             Dialogs.message(first_err or Dialogs.text("missing_page"))
-            return
+            return false
         end
         self:_show_reader(server, session, source_manifest, dir, manga, chapters)
+        return true
     end
 
     local function from_manifest()
@@ -1767,8 +2030,7 @@ function App:open_chapter(manga, chapter, chapters, opts)
         for i = 1, #manifest.pages do
             pages[i] = manifest.pages[i].url
         end
-        show(pages, self:_progress_hint(server, chapter), manifest, true)
-        return true
+        return show(pages, self:_progress_hint(server, chapter), manifest, true) == true
     end
 
     local function online()
@@ -1780,32 +2042,44 @@ function App:open_chapter(manga, chapter, chapters, opts)
             return client:open_chapter(chapter.id)
         end)
         if not opened then
-            if not from_manifest() then
-                Dialogs.error(err, detail)
+            if Library.has_manifest(manifest) then
+                return from_manifest()
             end
-            return
+            Dialogs.error(err, detail)
+            return false
         end
         if #opened.pages == 0 then
             Dialogs.error("no_pages")
-            return
+            return false
         end
         manifest = self:_write_manifest(dir, manifest, opened, manga, chapter)
-        show(opened.pages, opened.server_progress, manifest, false)
+        return show(opened.pages, opened.server_progress, manifest, false) == true
     end
 
     local plan = Library.open_plan(Library.has_manifest(manifest), self:_is_online())
     if plan == "cache" then
-        from_manifest()
-        return
+        return from_manifest()
     end
     if plan == "unavailable" then
         Dialogs.error("not_cached")
-        return
+        return false
     end
-    if not self:_online(online) then
-        return
+    -- Wi-Fi is not the pager. Returning false lets a chapter-change hold
+    -- drop if the prompt is cancelled; the callback still opens the chapter
+    -- once the network is up. A newer pager wins over that callback.
+    self._reader_attempt = (self._reader_attempt or 0) + 1
+    local attempt = self._reader_attempt
+    if not self:_online(function()
+        if self._reader_attempt ~= attempt then
+            return
+        end
+        if not online() then
+            self:_release_reader()
+        end
+    end) then
+        return false
     end
-    online()
+    return online()
 end
 
 function App:_chapters_for_precache(chapters)
