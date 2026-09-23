@@ -10,9 +10,10 @@ is false). The library menu is registered in both. ReaderUI also watches
 documents opened from `cache/kosu/native` so a later handoff into KOReader's
 own reader can keep saving progress.
 
-Close on the library, and Close in the Kosu menu, leave every Kosu widget
-and KOReader's menu. That returns to the file manager or to the book that
-was already open. Cached pages and reading progress stay on disk.
+The Kosu item in KOReader's menu opens the library. Close on that library
+leaves every Kosu widget and KOReader's menu, which returns to the file
+manager or to the book that was already open. Cached pages and reading
+progress stay on disk.
 
 @module koplugin.kosu
 ]]
@@ -20,7 +21,6 @@ was already open. Cached pages and reading progress stay on disk.
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local App = require("kosu.ui.app")
 local Exit = require("kosu.exit")
-local _ = require("gettext")
 
 local Kosu = WidgetContainer:extend{
     name = "kosu",
@@ -103,19 +103,15 @@ function Kosu:_dismiss_koreader_menu(touch_menu)
     end
 end
 
-function Kosu:_leave_koreader_menu(touch_menu)
-    local plan = Exit.menu_close_action("menu", self:_host())
-    if plan.delete_cache or plan.delete_progress or not plan.dismiss_koreader_menu then
-        return
-    end
-    self:_dismiss_koreader_menu(touch_menu)
-end
-
 function Kosu:on_kosu_menu_close(menu)
     local kind = self:_menu_kind(menu)
     local plan = Exit.menu_close_action(kind, self:_host())
     if plan.delete_cache or plan.delete_progress then
         return true
+    end
+    -- A library fetch started earlier must not reopen this shelf.
+    if kind == "library" and self.app then
+        self.app:_invalidate_library_request()
     end
     local UIManager = require("ui/uimanager")
     UIManager:close(menu)
@@ -162,19 +158,6 @@ end
 
 function Kosu:addToMainMenu(menu_items)
     self.app:add_menu(menu_items)
-    local item = menu_items.kosu
-    local rows = item and item.sub_item_table
-    if not rows or (rows[1] and rows[1].kosu_close) then
-        return
-    end
-    table.insert(rows, 1, {
-        text = _("Close"),
-        kosu_close = true,
-        keep_menu_open = false,
-        callback = function(touch_menu)
-            self:_leave_koreader_menu(touch_menu)
-        end,
-    })
 end
 
 function Kosu:onPageUpdate(page)

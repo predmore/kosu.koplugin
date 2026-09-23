@@ -3,9 +3,9 @@ Where Kosu goes when the user leaves a screen.
 
 The pager and the menus call these helpers. Closing a screen never deletes
 cached pages or reading progress. The reader only closes itself, so the
-chapter list or the library underneath stays put. The library and the Kosu
-menu dismiss KOReader's own menu as well, which is what returns to the file
-manager or the book that was already open.
+chapter list or the library underneath stays put. Closing the library
+dismisses KOReader's own menu as well, which returns to the file manager
+or the book that was already open.
 ]]
 
 local Exit = {}
@@ -25,9 +25,9 @@ function Exit.reader_close_plan(under)
 end
 
 function Exit.menu_close_action(kind, host)
-    -- Only the library and the Kosu menu leave KOReader. Chapter lists,
-    -- pre-cache, servers, and any other menu (including login) close just
-    -- that widget.
+    -- The library leaves KOReader. A menu-kind close does the same.
+    -- Chapter lists, pre-cache, servers, and any other menu (including
+    -- login) close just that widget.
     if kind == "chapters" then
         return {
             destination = "library",
@@ -69,6 +69,33 @@ function Exit.after_close(kind, under, host)
         return Exit.reader_close_plan(under)
     end
     return Exit.menu_close_action(kind, host)
+end
+
+-- A fetch that finishes after Close, a server change, or a newer fetch
+-- must not paint that old result onto the shelf.
+function Exit.library_refresh_applies(request, active_server_id, open_menu, latest_id)
+    if type(request) ~= "table" or request.id ~= latest_id then
+        return false
+    end
+    if active_server_id == nil or request.server_id ~= active_server_id then
+        return false
+    end
+    return request.menu == open_menu
+end
+
+-- `want_list` is true after delete, where the servers screen should come
+-- back once the shelf matches. A prompt or a stale fetch stays in front.
+function Exit.reopen_servers(outcome, want_list)
+    if outcome == "prompt" or outcome == "stale" or outcome == "error" or outcome == "deferred" then
+        return false
+    end
+    if not outcome then
+        return true
+    end
+    if not want_list then
+        return false
+    end
+    return outcome == "ready" or outcome == "closed"
 end
 
 function Exit.with_close_row(items, label, on_close)

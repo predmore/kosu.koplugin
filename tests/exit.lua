@@ -75,4 +75,23 @@ return function(check, same)
     same(closed, 1, "close row runs the leave callback")
     Exit.with_close_row(items, "Close", function() end)
     same(#items, 2, "close row is not added twice")
+
+    check(Exit.reopen_servers(false, false), "no open shelf still shows the server list")
+    check(not Exit.reopen_servers("ready", false), "using a server leaves the updated shelf up")
+    check(not Exit.reopen_servers("prompt", false), "a prompt stays in front of the shelf when switching servers")
+    check(not Exit.reopen_servers("error", true), "a fetch error stays in front of the server list")
+    check(not Exit.reopen_servers("deferred", true), "a wifi prompt stays in front of the server list")
+    check(not Exit.reopen_servers("stale", true), "a stale refresh does not open the server list")
+    check(Exit.reopen_servers("ready", true), "delete returns to the server list once the shelf matches")
+    check(Exit.reopen_servers("closed", true), "deleting the last server continues on to login")
+    check(Exit.reopen_servers(false, true), "delete with no shelf still opens the server list")
+
+    local menu = {}
+    local request = { id = 2, server_id = "s", menu = menu }
+    check(Exit.library_refresh_applies(request, "s", menu, 2), "a refresh applies while the shelf and server still match")
+    check(not Exit.library_refresh_applies(request, "other", menu, 2), "a refresh does not apply after the active server changes")
+    check(not Exit.library_refresh_applies(request, "s", nil, 2), "a refresh does not reopen a shelf that was closed")
+    check(not Exit.library_refresh_applies(request, "s", menu, 3), "an older refresh does not apply after a newer one")
+    check(Exit.library_refresh_applies({ id = 1, server_id = "s", menu = nil }, "s", nil, 1), "the first open may create the shelf")
+    check(not Exit.library_refresh_applies(nil, "s", menu, 2), "a missing refresh request does not apply")
 end

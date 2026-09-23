@@ -620,8 +620,8 @@ local function toolbar_row(entries, width, show_parent)
     return HorizontalGroup:new(widgets), buttons
 end
 
--- Library actions used to be menu rows. Two full-width button rows sit under
--- the title bar so the cover grid starts higher.
+-- Library actions used to be menu rows. Full-width button rows sit under
+-- the title bar so the cover grid starts below them.
 function ShelfMenu:_refresh_toolbar()
     if self._toolbar then
         local group = self.content_group

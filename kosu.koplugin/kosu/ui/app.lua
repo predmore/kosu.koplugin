@@ -7,6 +7,7 @@ library, chapter lists, and opening the pager.
 
 local Auth = require("kosu.auth")
 local Client = require("kosu.client")
+local Exit = require("kosu.exit")
 local Http = require("kosu.http")
 local Images = require("kosu.images")
 local Library = require("kosu.library")
@@ -115,92 +116,14 @@ function App:_replace_menu(menu, title, items)
 end
 
 function App:add_menu(menu_items)
-    if not Settings.active(self.settings) then
-        menu_items.kosu = {
-            text = _("Kosu"),
-            sorting_hint = "search",
-            callback = function()
-                if Settings.active(self.settings) then
-                    self:open_library()
-                else
-                    self:open_login({ after = "library" })
-                end
-            end,
-        }
-        return
-    end
+    -- One search-menu entry. Library, continue, sync, and servers live on
+    -- the library screen that this opens.
     menu_items.kosu = {
         text = _("Kosu"),
         sorting_hint = "search",
-        sub_item_table = {
-            {
-                text = _("Library"),
-                callback = function()
-                    self:open_library()
-                end,
-            },
-            {
-                text = _("Continue reading"),
-                callback = function()
-                    self:continue_reading()
-                end,
-            },
-            {
-                text = _("Sync progress"),
-                callback = function()
-                    self:sync_progress()
-                end,
-            },
-            {
-                text = _("Servers"),
-                callback = function()
-                    self:open_servers()
-                end,
-            },
-            {
-                text = _("Read right to left"),
-                checked_func = function()
-                    return self.settings.reader.direction ~= "ltr"
-                end,
-                callback = function()
-                    if self.settings.reader.direction == "ltr" then
-                        self.settings.reader.direction = "rtl"
-                    else
-                        self.settings.reader.direction = "ltr"
-                    end
-                    self.storage:save_settings(self.settings)
-                end,
-            },
-            {
-                text = _("Newest chapters first"),
-                checked_func = function()
-                    return self.settings.reader.chapter_order ~= "asc"
-                end,
-                callback = function()
-                    if self.settings.reader.chapter_order == "asc" then
-                        self.settings.reader.chapter_order = "desc"
-                    else
-                        self.settings.reader.chapter_order = "asc"
-                    end
-                    self.storage:save_settings(self.settings)
-                end,
-            },
-            {
-                text = _("Delete downloaded pages and covers"),
-                callback = function()
-                    self:_confirm_clear_downloads()
-                end,
-            },
-            {
-                text = _("About Kosu"),
-                callback = function()
-                    Dialogs.message(Dialogs.template(
-                        _("Kosu %1\nRead manga from a Suwayomi server. Pages are cached on this device, and reading progress is saved back to the server."),
-                        version
-                    ))
-                end,
-            },
-        },
+        callback = function()
+            self:open_library()
+        end,
     }
 end
 
@@ -480,8 +403,11 @@ function App:_server_actions(server)
                     self.storage:save_settings(self.settings)
                     if self._servers_menu then
                         UIManager:close(self._servers_menu)
+                        self._servers_menu = nil
                     end
-                    self:open_servers()
+                    if Exit.reopen_servers(self:_replace_open_library(), false) then
+                        self:open_servers()
+                    end
                 end,
             }},
             {{
@@ -503,8 +429,11 @@ function App:_server_actions(server)
                             self.storage:save_settings(self.settings)
                             if self._servers_menu then
                                 UIManager:close(self._servers_menu)
+                                self._servers_menu = nil
                             end
-                            self:open_servers()
+                            if Exit.reopen_servers(self:_replace_open_library(), true) then
+                                self:open_servers()
+                            end
                         end
                     )
                 end,
@@ -670,6 +599,61 @@ function App:_push_dirty()
     return synced
 end
 
+function App:_invalidate_library_request()
+    self._library_request_id = (self._library_request_id or 0) + 1
+end
+
+function App:_library_refresh_current(request)
+    local server = Settings.active(self.settings)
+    return Exit.library_refresh_applies(
+        request,
+        server and server.id,
+        self._library and self._library.menu,
+        self._library_request_id
+    )
+end
+
+function App:_close_open_library()
+    if self.close_library then
+        self.close_library()
+        return
+    end
+    local menu = self._library and self._library.menu
+    if menu and menu.onClose then
+        menu:onClose()
+    end
+end
+
+function App:_replace_open_library()
+    if not (self._library and self._library.menu) then
+        return false
+    end
+    local server = Settings.active(self.settings)
+    if not server then
+        self:_close_open_library()
+        return "closed"
+    end
+    local cached = self:_cached_library(server.id)
+    if cached then
+        if self:_show_library(server, cached, true) then
+            return "prompt"
+        end
+        return "ready"
+    end
+    -- The grid has to show this server before any fetch. A fetch that waits
+    -- for Wi-Fi, or fails with no cache, must not leave the previous server up.
+    self:_show_library(server, {
+        mangas = {},
+        categories = {},
+        has_next = false,
+    }, true, { quiet = true })
+    local result = self:_refresh_library()
+    if result == "ready" then
+        return "ready"
+    end
+    return "prompt"
+end
+
 function App:open_library()
     -- Drop any previous menu object. It may already have been closed.
     self._library = nil
@@ -687,8 +671,27 @@ function App:open_library()
 end
 
 function App:_refresh_library()
+    self:_invalidate_library_request()
+    local server = Settings.active(self.settings)
+    local request = {
+        id = self._library_request_id,
+        server_id = server and server.id,
+        menu = self._library and self._library.menu,
+    }
+    local outcome
     local function run()
+        if not self:_library_refresh_current(request) then
+            outcome = "stale"
+            return
+        end
         if not self:_online(run) then
+            if not outcome then
+                outcome = "deferred"
+            end
+            return
+        end
+        if not self:_library_refresh_current(request) then
+            outcome = "stale"
             return
         end
         local page, err, detail = Dialogs.busy(_("Loading library…"), function()
@@ -698,20 +701,34 @@ function App:_refresh_library()
             end
             return client:library(0)
         end)
-        local server = Settings.active(self.settings)
+        if not self:_library_refresh_current(request) then
+            outcome = "stale"
+            return
+        end
+        server = Settings.active(self.settings)
         if not page then
             local cached = server and self:_cached_library(server.id)
             if cached then
-                self:_show_library(server, cached, true)
+                outcome = self:_show_library(server, cached, true) and "prompt" or "ready"
             else
                 Dialogs.error(err, detail)
+                outcome = "error"
             end
             return
         end
+        if not server then
+            outcome = "stale"
+            return
+        end
         local stored = self:_store_library(server.id, page, false)
-        self:_show_library(server, stored, false)
+        if not self:_library_refresh_current(request) then
+            outcome = "stale"
+            return
+        end
+        outcome = self:_show_library(server, stored, false) and "prompt" or "ready"
     end
     run()
+    return outcome
 end
 
 function App:_library_more()
@@ -748,33 +765,44 @@ function App:_library_more()
     run()
 end
 
-function App:_show_library(server, bucket, offline)
+function App:_show_library(server, bucket, offline, opts)
+    opts = opts or {}
+    local previous = self._library
+    local category_id = nil
+    if previous and previous.server and previous.server.id == server.id then
+        category_id = previous.category_id
+    end
     self._library = {
         server = server,
         mangas = bucket.mangas or {},
         categories = bucket.categories or {},
         has_next = bucket.has_next and true or false,
         offline = offline and true or false,
-        category_id = self._library and self._library.category_id or nil,
-        menu = self._library and self._library.menu or nil,
+        category_id = category_id,
+        menu = previous and previous.menu or nil,
         covers_warmed = false,
     }
     self:_render_library()
-    self:_after_library_shown()
+    if opts.quiet then
+        return false
+    end
+    return self:_after_library_shown()
 end
 
 function App:_after_library_shown()
     local state = self._library
     if not state or not self:_is_online() then
-        return
+        return false
     end
+    local alert = false
     local pending = Progress.dirty_list(self:_progress_map(state.server))
-        if #pending > 0 then
+    if #pending > 0 then
         local _, err, detail = Dialogs.busy(_("Syncing progress…"), function()
             return self:_push_dirty()
         end)
         if err then
             Dialogs.error(err, detail)
+            alert = true
         end
         -- Continue's page label is taken from progress, which sync may adopt.
         if self._library == state then
@@ -782,6 +810,7 @@ function App:_after_library_shown()
         end
     end
     self:_warm_covers()
+    return alert
 end
 
 function App:_warm_covers()
@@ -946,8 +975,76 @@ function App:_toolbar_button(text, callback, width)
     }
 end
 
--- Two full-width rows. Continue shares the first row with Close and Sort
--- when a page is waiting; the filters stay on the second row either way.
+function App:_toggle_direction()
+    if self.settings.reader.direction == "ltr" then
+        self.settings.reader.direction = "rtl"
+    else
+        self.settings.reader.direction = "ltr"
+    end
+    self.storage:save_settings(self.settings)
+end
+
+function App:_toggle_chapter_order()
+    if self.settings.reader.chapter_order == "asc" then
+        self.settings.reader.chapter_order = "desc"
+    else
+        self.settings.reader.chapter_order = "asc"
+    end
+    self.storage:save_settings(self.settings)
+end
+
+function App:_checked(on, text)
+    if on then
+        return "✓ " .. text
+    end
+    return text
+end
+
+function App:_about_kosu()
+    Dialogs.message(Dialogs.template(
+        _("Kosu %1\nRead manga from a Suwayomi server. Pages are cached on this device, and reading progress is saved back to the server."),
+        version
+    ))
+end
+
+function App:_open_reader_settings()
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local UIManager = require("ui/uimanager")
+    local dialog
+    local function row(text, callback)
+        return {{
+            text = text,
+            callback = function()
+                UIManager:close(dialog)
+                callback()
+            end,
+        }}
+    end
+    dialog = ButtonDialog:new{
+        title = _("Settings"),
+        buttons = {
+            row(self:_checked(self.settings.reader.direction ~= "ltr", _("Read right to left")), function()
+                self:_toggle_direction()
+                self:_open_reader_settings()
+            end),
+            row(self:_checked(self.settings.reader.chapter_order ~= "asc", _("Newest chapters first")), function()
+                self:_toggle_chapter_order()
+                self:_open_reader_settings()
+            end),
+            row(_("Delete downloaded pages and covers"), function()
+                self:_confirm_clear_downloads()
+            end),
+            row(_("About Kosu"), function()
+                self:_about_kosu()
+            end),
+        },
+    }
+    UIManager:show(dialog)
+end
+
+-- Three full-width rows. Continue shares the first row with Close and Sort
+-- when a page is waiting. Filters stay on the second row. Sync, servers,
+-- and the remaining reader settings stay on the third.
 function App:_library_toolbar(view, state)
     local Device = require("device")
     local Size = require("ui/size")
@@ -982,11 +1079,22 @@ function App:_library_toolbar(view, state)
     local refresh = self:_toolbar_button(_("Refresh library"), function()
         self:_refresh_library()
     end)
+    local sync = self:_toolbar_button(_("Sync progress"), function()
+        self:sync_progress()
+    end)
+    local servers = self:_toolbar_button(_("Servers"), function()
+        self:open_servers()
+    end)
+    local settings = self:_toolbar_button(_("Settings"), function()
+        self:_open_reader_settings()
+    end)
+    local actions = { sync, servers, settings }
     local continue = self:_continue_target()
     if not continue then
         return {
             { close, sort, unread },
             { category, refresh },
+            actions,
         }
     end
     local close_w = math.max(1, math.floor(width * 0.18))
@@ -1014,6 +1122,7 @@ function App:_library_toolbar(view, state)
             sort,
         },
         { unread, category, refresh },
+        actions,
     }
 end
 
