@@ -119,6 +119,10 @@ function Kosu:on_kosu_menu_close(menu)
     if plan.dismiss_koreader_menu then
         self:_dismiss_koreader_menu()
     end
+    -- The shelf is visible again. A paused library walk can paint and continue.
+    if kind ~= "library" and self.app and self.app._flush_library_paint then
+        self.app:_flush_library_paint()
+    end
     return true
 end
 
@@ -146,8 +150,12 @@ function Kosu:_install_exit()
         end
     end
 
-    app._render_library = function(app_self)
-        local ok, err = pcall(render, app_self)
+    app._arm_menu = function(menu)
+        kosu:_arm_kosu_menu(menu)
+    end
+
+    app._render_library = function(app_self, opts)
+        local ok, err = pcall(render, app_self, opts)
         if not ok then
             error(err, 0)
         end
