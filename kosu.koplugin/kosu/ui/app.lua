@@ -98,6 +98,7 @@ function App:_shelf(title, items, opts)
         is_borderless = true,
         title_bar_fm_style = true,
         cover_grid = opts.cover_grid and true or false,
+        choice_grid = opts.choice_grid and true or false,
         grid_columns = opts.grid_columns,
         library_toolbar = opts.library_toolbar,
     }
@@ -1280,6 +1281,32 @@ function App:_chapter_saved(server, chapter)
     end)
 end
 
+function App:_chapter_toolbar(manga, chapters, resume, cover)
+    local buttons = {}
+    if resume then
+        buttons[#buttons + 1] = self:_toolbar_button(
+            Dialogs.template(_("Continue p.%1"), resume.index + 1),
+            function()
+                self:open_chapter(manga, resume.chapter, chapters, {
+                    start_index = resume.index,
+                })
+            end
+        )
+    end
+    buttons[#buttons + 1] = self:_toolbar_button(_("Save for offline"), function()
+        self:_precache_dialog(manga, chapters)
+    end)
+    buttons[#buttons + 1] = self:_toolbar_button(_("Refresh chapters"), function()
+        self:_load_chapters(manga)
+    end)
+    if cover then
+        buttons[#buttons + 1] = self:_toolbar_button(_("View cover"), function()
+            self:_show_local_image(cover, manga.title)
+        end)
+    end
+    return Library.button_rows(buttons, Library.toolbar_columns(#buttons))
+end
+
 function App:_show_chapters(manga, chapters)
     local ordered = Library.sort_chapters(chapters, self.settings.reader.chapter_order)
     local server = Settings.active(self.settings)
@@ -1288,79 +1315,63 @@ function App:_show_chapters(manga, chapters)
     for i = 1, #ordered do
         shown[i] = self:_progress_hint(server, ordered[i])
     end
-    local items = {}
     local resume = Library.resume_for_manga(shown, progress)
-    if resume then
-        items[#items + 1] = {
-            text = _("Continue"),
-            mandatory = Dialogs.template(_("p.%1"), resume.index + 1),
-            callback = function()
-                self:open_chapter(manga, resume.chapter, chapters, {
-                    start_index = resume.index,
-                })
-            end,
-        }
-    end
-    items[#items + 1] = {
-        text = _("Save for offline"),
-        callback = function()
-            self:_precache_dialog(manga, chapters)
-        end,
-    }
-    items[#items + 1] = {
-        text = _("Refresh chapters"),
-        callback = function()
-            self:_load_chapters(manga)
-        end,
-    }
     local cover = server and self:_cover_file(server.id, manga.id)
-    if cover then
-        items[#items + 1] = {
-            text = _("View cover"),
-            callback = function()
-                self:_show_local_image(cover, manga.title)
-            end,
-        }
-    end
+    local toolbar = self:_chapter_toolbar(manga, chapters, resume, cover)
+    local items = {}
+    local columns
     if #ordered == 0 then
-        items[#items + 1] = {
+        items[1] = {
             text = _("No chapters yet."),
             callback = function() end,
         }
-    end
-    for i = 1, #ordered do
-        local chapter = ordered[i]
-        local view = shown[i]
-        local record = progress[tostring(chapter.id)]
-        local badge = Library.chapter_badge(view, record)
-        local mark
-        if badge == "read" then
-            mark = _("Read")
-        elseif badge == "started" then
-            mark = _("Started")
+    else
+        local tiles = {}
+        for i = 1, #ordered do
+            local chapter = ordered[i]
+            local view = shown[i]
+            local record = progress[tostring(chapter.id)]
+            local badge = Library.chapter_badge(view, record)
+            local mark
+            if badge == "read" then
+                mark = _("Read")
+            elseif badge == "started" then
+                mark = _("Started")
+            end
+            if server and self:_chapter_saved(server, chapter) then
+                mark = mark and (mark .. " · " .. _("Saved")) or _("Saved")
+            end
+            tiles[#tiles + 1] = {
+                text = Library.chapter_label(chapter),
+                mandatory = mark,
+                callback = function()
+                    local state = Library.reading_state(view, self:_progress_map(server)[tostring(chapter.id)])
+                    self:open_chapter(manga, chapter, chapters, {
+                        start_index = state.index,
+                    })
+                end,
+                hold_callback = function()
+                    self:_precache_chapters(manga, { chapter })
+                end,
+            }
         end
-        if server and self:_chapter_saved(server, chapter) then
-            mark = mark and (mark .. " · " .. _("Saved")) or _("Saved")
-        end
-        items[#items + 1] = {
-            text = Library.chapter_label(chapter),
-            mandatory = mark,
-            callback = function()
-                local state = Library.reading_state(view, self:_progress_map(server)[tostring(chapter.id)])
-                self:open_chapter(manga, chapter, chapters, {
-                    start_index = state.index,
-                })
-            end,
-            hold_callback = function()
-                self:_precache_chapters(manga, { chapter })
-            end,
-        }
+        columns = self:_cover_columns()
+        items = Library.choice_rows(tiles, columns)
     end
     local title = manga.title or _("Chapters")
+    local choice_grid = #ordered > 0
     if self._chapters_menu and self._chapters_menu.switchItemTable then
+        self._chapters_menu.choice_grid = choice_grid
+        self._chapters_menu.cover_grid = false
+        self._chapters_menu.grid_columns = columns
+        self._chapters_menu.library_toolbar = toolbar
         self._chapters_menu = self:_replace_menu(self._chapters_menu, title, items)
     else
-        self._chapters_menu = self:_shelf(title, items)
+        self._chapters_menu = self:_shelf(title, items, {
+            choice_grid = choice_grid,
+            grid_columns = columns,
+            library_toolbar = toolbar,
+        })
     end
 end
 

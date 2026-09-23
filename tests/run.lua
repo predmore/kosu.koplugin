@@ -389,6 +389,65 @@ same(#pages[1], 2, "a page keeps the rows that fit")
 same(pages[2][1], 3, "the overflow row starts the next page")
 same(Library.pack_pages({ 100 }, 40)[1][1], 1, "a tall row is still shown")
 same(#Library.pack_pages({}, 100)[1], 0, "an empty shelf is one blank page")
+local choices = Library.choice_rows({ "a", "b", "c", "d", "e" }, 3)
+same(#choices, 2, "chapter choices wrap to the next row")
+same(choices[1].kind, "choices", "a chapter row is a choice grid")
+same(#choices[1].tiles, 3, "a chapter row fills the columns")
+same(#choices[2].tiles, 2, "the last chapter row keeps the remainder")
+same(choices[2].tiles[1], "d", "chapter order is left to right")
+same(#Library.choice_rows({}, 3), 0, "no chapters make no choice rows")
+local choice_metrics = Library.choice_metrics(800, {
+    pad = 8,
+    gap = 8,
+    text_h = 46,
+    columns = 3,
+})
+same(choice_metrics.cell_w, 256, "choice cells share the row")
+same(choice_metrics.row_h, 46, "a choice row stays one text line tall")
+same(Library.choice_metrics(600, { text_h = 40 }).columns, 2, "choice columns follow the screen width")
+same(Library.toolbar_columns(4), 2, "four manga actions wrap to two columns")
+same(Library.toolbar_columns(3), 3, "three manga actions stay on one row")
+same(Library.toolbar_columns(2), 2, "two manga actions share one row")
+same(Library.toolbar_columns(1), 1, "one manga action uses the full row")
+local packed_actions = Library.button_rows({ "a", "b", "c", "d" }, 2)
+same(#packed_actions, 2, "actions pack into a grid")
+same(#packed_actions[1], 2, "the first action row is full")
+same(packed_actions[2][2], "d", "the second action row keeps the last action")
+same(#Library.button_rows({}, 2), 0, "no actions make no button rows")
+local searchable = {
+    { kind = "header", text = "Shonen" },
+    { kind = "choices", tiles = {
+        { text = "#1  One", callback = true },
+        { text = "#2  Two", callback = true },
+    } },
+    { kind = "choices", tiles = {
+        { text = "#10  Ten", callback = true },
+        {},
+    } },
+    { text = "Loose", callback = true },
+}
+local found_index, found_tile = Library.find_labeled_item(searchable, "#2")
+same(found_index, 2, "search finds a chapter inside a grid row")
+same(found_tile, 2, "search reports which tile matched")
+found_index, found_tile = Library.find_labeled_item(searchable, "ten", {
+    start_index = 2,
+    start_tile = 3,
+})
+same(found_index, 3, "search continues on the next row")
+same(found_tile, 1, "search starts at the first tile of the next row")
+found_index, found_tile = Library.find_labeled_item(searchable, "s", { goto_letter = true })
+same(found_index, 1, "go to letter matches a header")
+same(found_tile, 1, "a header is a single cell")
+check(Library.find_labeled_item({ { kind = "choices", tiles = { {} } } }, "a") == nil,
+    "a tile with no text is skipped")
+check(Library.find_labeled_item(searchable, "%") == nil, "a search percent is not a Lua pattern")
+local shortcut_rows = Library.shortcut_targets({ 1, 2, 3, 4 }, searchable)
+same(#shortcut_rows, 4, "shortcuts skip the header and a tile with no callback")
+same(shortcut_rows[1].index, 2, "the first shortcut is the first chapter")
+same(shortcut_rows[1].tile, 1, "the first shortcut is the first tile")
+same(shortcut_rows[2].tile, 2, "the next shortcut is the next tile in the row")
+same(shortcut_rows[3].index, 3, "shortcuts continue on the next row")
+same(shortcut_rows[4].index, 4, "a text row with a callback stays reachable")
 local long_pages = {}
 for i = 1, 40 do
     long_pages[i] = "page-" .. i
