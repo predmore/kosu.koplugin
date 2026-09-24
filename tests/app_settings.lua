@@ -5,7 +5,15 @@ return function(check, same)
     local dialog
     local scheduled = {}
     package.loaded["kosu.storage"] = {}
-    package.loaded["kosu.ui.dialogs"] = { error = function() end }
+    package.loaded["kosu.ui.dialogs"] = {
+        error = function() end,
+        template = function(format, ...)
+            local args = { ... }
+            return format:gsub("%%(%d+)", function(index)
+                return tostring(args[tonumber(index)])
+            end)
+        end,
+    }
     package.loaded["kosu.ui.reader"] = {}
     package.loaded["gettext"] = function(text) return text end
     package.loaded["ui/widget/buttondialog"] = {
@@ -124,4 +132,76 @@ return function(check, same)
     table.remove(scheduled, 1)()
     same(refresh_app._library.category_id, 7, "stalled refresh keeps the saved category")
     same(saves, 3, "stalled refresh does not change settings on disk")
+
+    -- Closing the pager updates the visible Continue action, even when a
+    -- chapter list temporarily covers the shelf.
+    local Progress = require("kosu.progress")
+    local reader_stub = package.loaded["kosu.ui.reader"]
+    reader_stub.new = function(_, config) return config end
+    local reading_settings = Settings.normalize(nil)
+    local reading_server = Settings.add_server(reading_settings, {
+        base_url = "http://reading.example", auth_mode = "none",
+    })
+    local reading_app = App:new()
+    reading_app.settings = reading_settings
+    reading_app.progress = Progress.empty()
+    reading_app.library_cache = {
+        servers = { [reading_server.id] = { mangas = { { id = 1, title = "Title" } } } },
+    }
+    reading_app.storage = { save_progress = function() end }
+    reading_app._is_online = function() return false end
+    reading_app._local_chapters = function() return {} end
+    reading_app._progress_hint = function(_, _, chapter) return chapter end
+    reading_app._cover_columns = function() return 2 end
+    reading_app._cover_file = function() return nil end
+    local menu = { page = 1, page_num = 3, updates = 0 }
+    function menu:updateItems()
+        self.updates = self.updates + 1
+        self.visible_continue = self.library_toolbar[1][1].text
+    end
+    function menu:switchItemTable(title, items)
+        self.title = title
+        self.item_table = items
+        self.page = 1
+        self:updateItems()
+    end
+    reading_app._library = {
+        server = reading_server, menu = menu, categories = {},
+        mangas = { { id = 1, title = "Title" } },
+    }
+    local session = {
+        chapter_id = 2, manga_id = 1, manga_title = "Title",
+        chapter_title = "Chapter", index = 1,
+        pages = { "1", "2", "3", "4", "5", "6", "7", "8" },
+    }
+    reading_app:_touch(reading_server, session, 1, true)
+    reading_app:_render_library()
+    same(menu.visible_continue, "Continue p.2: Title", "shelf starts at the saved page")
+    menu.page = 2
+    local first_menu_updates = menu.updates
+    reading_app:_show_reader(reading_server, session, {}, "", { id = 1 }, {})
+    local reader = dialog
+    reader.on_progress(1, true)
+    session.index = 4
+    reader.on_progress(4)
+    reader.on_close()
+    same(menu.visible_continue, "Continue p.5: Title", "reader close refreshes the menu toolbar")
+    check(menu.updates > first_menu_updates, "reader close updates the existing menu")
+    same(reading_app._library.menu, menu, "reader close keeps the same library menu")
+    same(menu.page, 2, "reader close keeps the library page")
+
+    reading_app:_show_reader(reading_server, session, {}, "", { id = 1 }, {})
+    reader = dialog
+    reading_app._chapters_menu = {}
+    session.index = 6
+    reader.on_progress(6)
+    reader.on_close()
+    same(menu.visible_continue, "Continue p.5: Title", "covered shelf waits to repaint")
+    reading_app._chapters_menu = nil
+    reading_app:_flush_library_paint()
+    same(menu.visible_continue, "Continue p.7: Title", "chapter list close refreshes Continue")
+    local opened_at
+    reading_app._open_continue = function(_, target) opened_at = target.index end
+    menu.library_toolbar[1][1].callback()
+    same(opened_at, 6, "refreshed Continue opens the latest page")
 end

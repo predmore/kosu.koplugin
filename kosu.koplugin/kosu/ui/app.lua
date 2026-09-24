@@ -1932,6 +1932,12 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
             end
             local record = self:_touch(server, session, session.index, true)
             self:_push_one(record)
+            -- The Continue button was built before this reading session.
+            -- Rebuild it when the shelf is visible (or after its covering
+            -- chapter menu closes) using the progress just saved above.
+            if self._library and self._library.menu then
+                self._library_paint_pending = { keep_place = true }
+            end
             if release then
                 self:_flush_library_paint()
             end
