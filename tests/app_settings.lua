@@ -22,6 +22,7 @@ return function(check, same)
     package.loaded["ui/uimanager"] = {
         show = function(_, widget) dialog = widget end,
         close = function() end,
+        nextTick = function(_, callback) callback() end,
         scheduleIn = function(_, _, callback)
             scheduled[#scheduled + 1] = callback
         end,
@@ -204,4 +205,17 @@ return function(check, same)
     reading_app._open_continue = function(_, target) opened_at = target.index end
     menu.library_toolbar[1][1].callback()
     same(opened_at, 6, "refreshed Continue opens the latest page")
+
+    local next_chapter, next_options
+    reading_app.open_chapter = function(_, _, chapter, _, options)
+        next_chapter, next_options = chapter, options
+        return true
+    end
+    reading_app:_show_reader(reading_server, session, {}, "", { id = 1 }, {
+        { id = 2, source_order = 1 },
+        { id = 3, source_order = 2 },
+    })
+    dialog.on_finished()
+    same(next_chapter.id, 3, "turning past the last page opens the next chapter")
+    check(next_options.start_at_first_page, "the next chapter opens at its first page")
 end

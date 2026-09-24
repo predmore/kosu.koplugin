@@ -1902,11 +1902,11 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
     local UIManager = require("ui/uimanager")
     local neighbors = Library.neighbors(chapters or {}, session.chapter_id)
     local reader
-    local function after_close(other)
+    local function after_close(other, opts)
         self._reader_handoff = true
         UIManager:close(reader)
         UIManager:nextTick(function()
-            if not self:open_chapter(manga, other, chapters) then
+            if not self:open_chapter(manga, other, chapters, opts) then
                 self:_release_reader()
             end
         end)
@@ -1947,9 +1947,7 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
                 Dialogs.message(_("End of this title."))
                 return
             end
-            Dialogs.confirm(_("Open the next chapter?"), _("Next chapter"), function()
-                after_close(neighbors.next)
-            end)
+            after_close(neighbors.next, { start_at_first_page = true })
         end,
         on_before_start = function()
             if not neighbors.previous then
@@ -2024,7 +2022,7 @@ function App:open_chapter(manga, chapter, chapters, opts)
             manga_title = (manga and manga.title) or (merged and merged.manga_title),
             chapter_title = (merged and merged.chapter_title) or Library.chapter_label(chapter),
             pages = pages,
-            index = Library.session_index(prefer_index, merged, #pages),
+            index = Library.session_index(prefer_index, merged, #pages, opts.start_at_first_page),
         })
         if merged and key then
             merged.chapter_id = chapter.id

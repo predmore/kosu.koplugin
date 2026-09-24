@@ -1072,6 +1072,8 @@ same(Library.session_index(6, { last_page_read = 0, page_count = 20 }, 20), 6, "
 same(Library.session_index(nil, { last_page_read = 6, page_count = 20 }, 20), 6, "merged progress supplies the page")
 same(Library.session_index(nil, nil, 20), 0, "unknown progress starts at the first page")
 same(Library.session_index(0, { last_page_read = 2, page_count = 3 }, 3), 2, "opening at page 0 keeps a saved later page")
+same(Library.session_index(nil, { last_page_read = 2, page_count = 3 }, 3, true), 0,
+    "turning into the next chapter starts at its first page even with saved progress")
 same(Library.session_index(0, nil, 2), 0, "a new chapter still opens at page 0")
 same(Library.session_index(0, { last_page_read = 0, page_count = 2 }, 2), 0, "a saved first page still opens at page 0")
 same(Library.chapter_badge(

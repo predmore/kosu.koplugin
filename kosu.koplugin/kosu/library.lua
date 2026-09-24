@@ -206,7 +206,10 @@ function Library.open_plan(has_manifest, online)
     return "unavailable"
 end
 
-function Library.session_index(start_index, merged, page_count)
+function Library.session_index(start_index, merged, page_count, start_at_first_page)
+    if start_at_first_page then
+        return 0
+    end
     if start_index ~= nil then
         if start_index == 0 then
             start_index = Progress.retain_saved_page(merged, start_index)
