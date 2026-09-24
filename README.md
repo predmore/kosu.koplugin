@@ -119,7 +119,7 @@ Page URLs from `fetchChapterPages` are either server-relative (`/api/v1/manga/..
 
 KOReader fixes a document's page count when the file opens. A chapter that is still downloading cannot grow inside `ReaderUI`. Rakuyomi works around that by downloading the whole chapter, then calling `ReaderUI:showReader`. That is a good offline reader and a poor stream.
 
-Kosu's pager owns the page list. It downloads the current image (and prefetches the next ones), stores the file, and draws it with `ImageWidget`, the widget KOReader already uses for pictures. Manga defaults to right-to-left: the left side of the screen moves forward. Left-to-right flips that, and matches a west-swipe to turn forward. The center of the screen shows Close and the page position over the page; tap the center again to hide them. Hold the center for chapter navigation. A full screen refresh runs on the first page and then every six pages, because e-ink ghosting shows up on pictures.
+Kosu's pager owns the page list. It downloads the current image (and prefetches the next ones), stores the file, and draws it with `ImageWidget`, the widget KOReader already uses for pictures. Manga defaults to right-to-left: the left side of the screen moves forward. Left-to-right flips that, and matches a west-swipe to turn forward. The center of the screen shows a large bottom bar over the page, with Close and the page position; tap the center again, or the bar outside Close, to hide it. Hold the center for chapter navigation. A full screen refresh runs on the first page and then every six pages, because e-ink ghosting shows up on pictures.
 
 Files:
 

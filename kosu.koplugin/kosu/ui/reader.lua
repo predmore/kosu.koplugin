@@ -10,13 +10,13 @@ Manga defaults to right-to-left. The left side of the screen moves forward.
 Left-to-right comics use the opposite sides, matching KOReader books.
 A west swipe moves forward for left-to-right and backward for manga.
 
-The page is drawn on the full screen. Close and the page position sit in a
-bottom bar that is not in the layout until the center of the page is tapped.
-That tap shows the bar; the center again, or a tap on the bar outside Close,
-hides it. A hold in the center opens chapter navigation. Close, from the bar
-or from that menu, leaves this pager only. The chapter list or the library
-underneath stays. Progress is pushed from onCloseWidget; cached pages are
-left on disk.
+The page is drawn on the full screen. A center tap shows a tall bottom bar
+over the page: a large Close button and a large page position. The bar
+covers that edge on purpose. The center again, or a tap on the bar outside
+Close, hides it. A hold in the center opens chapter navigation. Close, from
+the bar or from that menu, leaves this pager only. The chapter list or the
+library underneath stays. Progress is pushed from onCloseWidget; cached
+pages are left on disk.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -27,13 +27,19 @@ local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
 local ImageWidget = require("ui/widget/imagewidget")
 local InputContainer = require("ui/widget/container/inputcontainer")
+local LineWidget = require("ui/widget/linewidget")
 local OverlapGroup = require("ui/widget/overlapgroup")
+local Size = require("ui/size")
 local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
 local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
 local Exit = require("kosu.exit")
+local Bar = require("kosu.reader_bar")
 local Session = require("kosu.session")
 local _ = require("gettext")
 
@@ -132,8 +138,130 @@ function Reader:_footer_text()
     return string.format("%d / %d", self.session.index + 1, count)
 end
 
-function Reader:_footer_height()
-    return 32
+function Reader:_scale(px)
+    local screen = Device.screen
+    if screen and screen.scaleBySize then
+        return screen:scaleBySize(px)
+    end
+    return px
+end
+
+function Reader:_footer_layout()
+    return Bar.layout(self.dimen.w, self.dimen.h, function(px)
+        return self:_scale(px)
+    end)
+end
+
+function Reader:_bar_nominal(base, layout)
+    local full = self:_scale(Bar.nominal.bar_h)
+    local size = base
+    if full > layout.bar_h and full > 0 then
+        size = math.floor(base * layout.bar_h / full + 0.5)
+    end
+    if size < 14 then
+        size = 14
+    end
+    return size
+end
+
+function Reader:_bar_label(text, nominal, max_width, max_height)
+    local size = nominal
+    if size < 14 then
+        size = 14
+    end
+    if max_width < 1 then
+        max_width = 1
+    end
+    if max_height < 1 then
+        max_height = 1
+    end
+    local widget
+    while true do
+        widget = TextWidget:new{
+            text = text,
+            face = Font:getFace("cfont", size),
+            bold = true,
+            padding = 0,
+            max_width = max_width,
+        }
+        if widget:getSize().h <= max_height or size <= 14 then
+            return widget
+        end
+        widget:free()
+        size = size - 2
+    end
+end
+
+function Reader:_overlay_bar(width, layout)
+    local border = layout.border
+    local inner_w = math.max(1, layout.close.w - border * 2)
+    local inner_h = math.max(1, layout.close.h - border * 2)
+    local inset = self:_scale(12)
+    local close_text_w = inner_w - inset
+    if close_text_w < 1 then
+        close_text_w = inner_w
+    end
+    local page_inset = self:_scale(8)
+    local page_text_w = layout.page.w - page_inset
+    if page_text_w < 1 then
+        page_text_w = layout.page.w
+    end
+    local close_label = self:_bar_label(
+        _("Close"),
+        self:_bar_nominal(Bar.nominal.close_font, layout),
+        close_text_w,
+        inner_h
+    )
+    local page_label = self:_bar_label(
+        self:_footer_text(),
+        self:_bar_nominal(Bar.nominal.page_font, layout),
+        page_text_w,
+        layout.close.h
+    )
+    local close_button = FrameContainer:new{
+        padding = 0,
+        margin = 0,
+        bordersize = border,
+        radius = Size.radius.button,
+        background = Blitbuffer.COLOR_WHITE,
+        color = Blitbuffer.COLOR_BLACK,
+        allow_mirroring = false,
+        CenterContainer:new{
+            dimen = Geom:new{ w = inner_w, h = inner_h },
+            close_label,
+        },
+    }
+    local row = HorizontalGroup:new{
+        align = "center",
+        allow_mirroring = false,
+        HorizontalSpan:new{ width = layout.pad },
+        close_button,
+        HorizontalSpan:new{ width = layout.gap },
+        CenterContainer:new{
+            dimen = Geom:new{ w = layout.page.w, h = layout.close.h },
+            page_label,
+        },
+        HorizontalSpan:new{ width = layout.pad },
+    }
+    local body = {
+        align = "left",
+        allow_mirroring = false,
+    }
+    if layout.rule > 0 then
+        body[#body + 1] = LineWidget:new{
+            background = Blitbuffer.COLOR_BLACK,
+            dimen = Geom:new{ w = width, h = layout.rule },
+        }
+    end
+    local lead = layout.pad - layout.rule
+    if lead > 0 then
+        body[#body + 1] = VerticalSpan:new{ width = lead }
+    end
+    body[#body + 1] = row
+    if layout.pad > 0 then
+        body[#body + 1] = VerticalSpan:new{ width = layout.pad }
+    end
+    return VerticalGroup:new(body)
 end
 
 function Reader:paint()
@@ -184,55 +312,18 @@ function Reader:paint()
         allow_mirroring = false,
         page,
     }
-    self._close_zone = nil
     if self._footer_shown then
-        local footer_h = self:_footer_height()
-        local footer = TextWidget:new{
-            text = self:_footer_text(),
-            face = Font:getFace("cfont", 16),
-            max_width = math.max(20, width - math.floor(width / 4)),
-        }
-        local close_label = TextWidget:new{
-            text = _("Close"),
-            face = Font:getFace("cfont", 16),
-            max_width = math.max(20, math.floor(width / 4) - 8),
-        }
-        local close_w = close_label:getSize().w + 16
-        if close_w < 48 then
-            close_w = 48
-        end
-        local close_limit = math.max(1, math.floor(width / 4))
-        if close_w > close_limit then
-            close_w = close_limit
-        end
-        self._close_zone = {
-            x = 0,
-            y = height - footer_h,
-            w = close_w,
-            h = footer_h,
-        }
-        local footer_row = HorizontalGroup:new{
-            align = "center",
-            allow_mirroring = false,
-            CenterContainer:new{
-                dimen = Geom:new{ w = close_w, h = footer_h },
-                close_label,
-            },
-            CenterContainer:new{
-                dimen = Geom:new{ w = math.max(1, width - close_w), h = footer_h },
-                footer,
-            },
-        }
+        local layout = self:_footer_layout()
         layers[#layers + 1] = FrameContainer:new{
             width = width,
-            height = footer_h,
+            height = layout.bar_h,
             padding = 0,
             margin = 0,
             bordersize = 0,
             background = Blitbuffer.COLOR_WHITE,
-            overlap_offset = { 0, height - footer_h },
+            overlap_offset = { 0, layout.top },
             allow_mirroring = false,
-            footer_row,
+            self:_overlay_bar(width, layout),
         }
     end
     self[1] = FrameContainer:new{
@@ -295,15 +386,6 @@ function Reader:_position(arg, ges)
     return event and event.pos
 end
 
-function Reader:_tap_hits_close(pos)
-    local zone = self._close_zone
-    if not zone or not pos then
-        return false
-    end
-    return pos.x >= zone.x and pos.y >= zone.y
-        and pos.x < zone.x + zone.w and pos.y < zone.y + zone.h
-end
-
 function Reader:close()
     if self._closed then
         return true
@@ -318,14 +400,6 @@ function Reader:close()
     return true
 end
 
-function Reader:_tap_on_footer(pos)
-    if not self._footer_shown or not pos then
-        return false
-    end
-    local top = self.dimen.h - self:_footer_height()
-    return pos.y >= top
-end
-
 function Reader:_toggle_footer()
     self._footer_shown = not self._footer_shown
     self:paint()
@@ -336,13 +410,16 @@ function Reader:onTap(arg, ges)
     if not pos then
         return true
     end
-    if self:_tap_hits_close(pos) then
-        return self:close()
-    end
-    -- A tap on the open bar, outside Close, dismisses it.
-    if self:_tap_on_footer(pos) then
-        self:_toggle_footer()
-        return true
+    if self._footer_shown then
+        local hit = Bar.hit(self:_footer_layout(), pos.x, pos.y)
+        if hit == "close" then
+            return self:close()
+        end
+        -- A tap on the open bar, outside Close, dismisses it.
+        if hit == "bar" then
+            self:_toggle_footer()
+            return true
+        end
     end
     local x = pos.x
     local width = self.dimen.w
