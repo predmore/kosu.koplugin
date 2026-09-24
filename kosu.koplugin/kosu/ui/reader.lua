@@ -32,6 +32,7 @@ local ImageWidget = require("ui/widget/imagewidget")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local LineWidget = require("ui/widget/linewidget")
 local OverlapGroup = require("ui/widget/overlapgroup")
+local RenderImage = require("ui/renderimage")
 local Size = require("ui/size")
 local TextBoxWidget = require("ui/widget/textboxwidget")
 local TextWidget = require("ui/widget/textwidget")
@@ -40,6 +41,7 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local Exit = require("kosu.exit")
 local Bar = require("kosu.reader_bar")
+local Images = require("kosu.images")
 local Session = require("kosu.session")
 local _ = require("gettext")
 
@@ -128,6 +130,16 @@ function Reader:_free_body()
     end
     self[1] = nil
     self.image_widget = nil
+end
+
+function Reader:_free_page_bitmap()
+    if self._page_bitmap then
+        self._page_bitmap:free()
+        self._page_bitmap = nil
+    end
+    self._page_bitmap_path = nil
+    self._page_bitmap_width = nil
+    self._page_bitmap_height = nil
 end
 
 function Reader:_footer_text()
@@ -277,14 +289,43 @@ function Reader:paint()
         err = _("Page unavailable")
     end
     self:_free_body()
+    if self._page_bitmap and (path ~= self._page_bitmap_path
+        or width ~= self._page_bitmap_width or image_h ~= self._page_bitmap_height) then
+        self:_free_page_bitmap()
+    end
     local page_widget
     local image_ok = false
     if path then
         local ok, image = pcall(function()
+            local page_w, page_h = Images.dimensions_for_file(path)
+            local angle = Images.rotation_angle(page_w, page_h, width, image_h)
+            if angle == 0 then
+                self:_free_page_bitmap()
+                -- Preserve ImageWidget's file cache for upright pages.
+                return ImageWidget:new{
+                    file = path,
+                    width = width,
+                    height = image_h,
+                }
+            end
+            if not self._page_bitmap then
+                -- Decode at the swapped screen size, then rotate that bounded
+                -- bitmap. Keep it while footer changes rebuild the widget.
+                local bitmap = RenderImage:renderImageFile(path, false, image_h, width)
+                if not bitmap then
+                    error("Could not decode page image")
+                end
+                self._page_bitmap = bitmap
+                self._page_bitmap_path = path
+                self._page_bitmap_width = width
+                self._page_bitmap_height = image_h
+            end
             return ImageWidget:new{
-                file = path,
+                image = self._page_bitmap,
+                image_disposable = false,
                 width = width,
                 height = image_h,
+                rotation_angle = 90,
             }
         end)
         if ok then
@@ -513,6 +554,7 @@ function Reader:onCloseWidget()
         self._chrome_dialog = nil
     end
     self:_free_body()
+    self:_free_page_bitmap()
     if not already_closed and self.on_close then
         self.on_close()
     end

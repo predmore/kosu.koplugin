@@ -149,6 +149,13 @@ local pages = Images.page_urls(base, {
 })
 same(pages[1], "http://Host.local:4567/suwayomi/api/v1/manga/1/chapter/2/page/0", "relative page")
 same(pages[2], "https://cdn.example/p.jpg", "cdn page")
+same(Images.rotation_angle(1200, 800, 600, 900), 90, "landscape page on portrait screen rotates")
+same(Images.rotation_angle(800, 1200, 900, 600), 90, "portrait page on landscape screen rotates")
+same(Images.rotation_angle(800, 1200, 600, 900), 0, "matching orientation stays upright")
+same(Images.rotation_angle(1000, 1000, 600, 900), 0, "square page stays upright")
+same(Images.rotation_angle(1200, 800, 1000, 1000), 0, "square screen leaves page upright")
+same(Images.rotation_angle(nil, nil, 600, 900), 0, "unknown dimensions leave page upright")
+dofile("tests/image_dimensions.lua")(same)
 
 -- Paths
 same(Paths.safe(12), "12", "numeric id")
