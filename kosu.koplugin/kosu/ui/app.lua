@@ -32,6 +32,7 @@ end
 
 function App:load()
     self.storage = Storage.open()
+    self.storage:prune_cache()
     self.settings = self.storage:load_settings()
     self.progress = self.storage:load_progress()
     self.library_cache = self.storage:load_library()
@@ -738,6 +739,7 @@ function App:_release_reader()
         return
     end
     self._reader_open = false
+    self.storage:prune_cache()
     self:_flush_library_paint()
 end
 
@@ -1091,6 +1093,9 @@ function App:_warm_covers()
             end
         end
     end)
+    if not self._reader_open then
+        self.storage:prune_cache()
+    end
     if self._library == state then
         self:_render_library({ keep_place = true })
     end
@@ -1596,6 +1601,9 @@ function App:_load_chapters(manga, on_done)
             end
             return found, found_err, found_detail
         end)
+        if not self._reader_open then
+            self.storage:prune_cache()
+        end
         local server = Settings.active(self.settings)
         if not listing then
             local saved = server and self:_local_chapters(server, manga.id) or {}
@@ -1633,6 +1641,9 @@ function App:_chapter_saved(server, chapter)
     end
     local manifest = self:_manifest(dir)
     if not manifest then
+        return false
+    end
+    if manifest.offline_saved == false then
         return false
     end
     return Precache.is_complete(manifest, function(index)
@@ -1785,7 +1796,12 @@ function App:_write_manifest(dir, previous, opened, manga, chapter)
         source_order = chapter and chapter.source_order or nil,
         page_count = opened.page_count,
         pages = pages,
+        offline_saved = previous and previous.offline_saved,
+        last_access_at = os.time(),
     }
+    if not previous then
+        manifest.offline_saved = false
+    end
     Persist.write(Paths.manifest(dir), manifest)
     local server = Settings.active(self.settings)
     if server then
@@ -1885,6 +1901,14 @@ function App:_push_one(record)
 end
 
 function App:_save_chapter(server, dir, manifest)
+    local previous = manifest.offline_saved
+    manifest.offline_saved = true
+    local marked, mark_err = Persist.write(Paths.manifest(dir), manifest)
+    if not marked then
+        manifest.offline_saved = previous
+        Dialogs.message(tostring(mark_err))
+        return
+    end
     Dialogs.busy(_("Saving chapter…"), function()
         for index = 0, #manifest.pages - 1 do
             local path, err = self:_ensure_page(server, dir, manifest, index)
@@ -1932,6 +1956,13 @@ function App:_show_reader(server, session, manifest, dir, manga, chapters)
             end
             local record = self:_touch(server, session, session.index, true)
             self:_push_one(record)
+            if Library.has_manifest(manifest) then
+                manifest.last_access_at = os.time()
+                Persist.write(Paths.manifest(dir), manifest)
+            end
+            if release then
+                self.storage:prune_cache()
+            end
             -- The Continue button was built before this reading session.
             -- Rebuild it when the shelf is visible (or after its covering
             -- chapter menu closes) using the progress just saved above.
@@ -2064,6 +2095,8 @@ function App:open_chapter(manga, chapter, chapters, opts)
         for i = 1, #manifest.pages do
             pages[i] = manifest.pages[i].url
         end
+        manifest.last_access_at = os.time()
+        Persist.write(Paths.manifest(dir), manifest)
         return show(pages, self:_progress_hint(server, chapter), manifest, true) == true
     end
 
@@ -2183,6 +2216,14 @@ function App:_precache_chapters(manga, chapters)
                         return i - 1
                     end
                     manifest = self:_write_manifest(dir, manifest, opened, manga, chapter)
+                end
+                local previous = manifest.offline_saved
+                manifest.offline_saved = true
+                local marked, mark_err = Persist.write(Paths.manifest(dir), manifest)
+                if not marked then
+                    manifest.offline_saved = previous
+                    failed = mark_err or "write_failed"
+                    return i - 1
                 end
                 local missing = Precache.missing_page_indexes(#manifest.pages, function(index)
                     local entry = manifest.pages[index + 1]

@@ -137,6 +137,8 @@ Page filenames are 0-based, same as `lastPageRead`. The manifest remembers each 
 
 The selected category is remembered separately for each server. Sort, the unread-only filter, reader direction, chapter order, and server selection are also restored when Kosu is opened again.
 
+Automatically downloaded pages and covers share a 256 MB cache budget. Kosu checks the cache when it starts, after reading a chapter, and after downloading covers. When the budget is exceeded, it removes chapters that were opened least recently and the oldest downloaded covers first. Chapters explicitly saved for offline use, and covers for those titles, are protected and do not count toward the budget. Existing chapter caches from versions without an offline marker are also kept, because Kosu cannot tell whether they were saved explicitly. The manual delete action still removes all downloaded pages and covers.
+
 Progress conflicts use timestamps. The newer side wins. A local page that has not been pushed is kept when the server clock is not strictly later, and that page is uploaded the next time the server is reachable (opening the library or Continue, closing a chapter, or Sync progress). Once either side has marked a chapter read, paging backward does not clear that flag. The page on screen is recorded as soon as it is shown, including while offline, so Continue opens that page rather than the start of the chapter.
 
 Passwords and tokens are stored in `kosu.lua` in the KOReader settings directory, the same way KOSync stores its password.

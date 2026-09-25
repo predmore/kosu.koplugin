@@ -149,7 +149,7 @@ return function(check, same)
     reading_app.library_cache = {
         servers = { [reading_server.id] = { mangas = { { id = 1, title = "Title" } } } },
     }
-    reading_app.storage = { save_progress = function() end }
+    reading_app.storage = { save_progress = function() end, prune_cache = function() end }
     reading_app._is_online = function() return false end
     reading_app._local_chapters = function() return {} end
     reading_app._progress_hint = function(_, _, chapter) return chapter end
@@ -218,4 +218,54 @@ return function(check, same)
     dialog.on_finished()
     same(next_chapter.id, 3, "turning past the last page opens the next chapter")
     check(next_options.start_at_first_page, "the next chapter opens at its first page")
+
+    -- Saving from the reader protects the chapter before the first missing
+    -- page is fetched, including when the download is interrupted.
+    local original_write = Persist.write
+    local dialogs = package.loaded["kosu.ui.dialogs"]
+    dialogs.busy = function(_, action) return action() end
+    dialogs.message = function() end
+    Persist.write = function() return true end
+    local saved_manifest = { pages = { { url = "page", file = "0000.jpg" } }, offline_saved = false }
+    reading_app.storage.cache_root = "/cache"
+    reading_app._manifest = function() return saved_manifest end
+    package.loaded["kosu.storage"].file_ready = function() return true end
+    check(not reading_app:_chapter_saved(reading_server, { id = 2 }),
+        "a fully read automatic chapter is not labeled Saved")
+    local marked_before_fetch
+    reading_app._ensure_page = function(_, _, _, current)
+        marked_before_fetch = current.offline_saved
+        return "page"
+    end
+    reading_app:_save_chapter(reading_server, "/unused", saved_manifest)
+    check(marked_before_fetch, "reader Save marks the chapter offline before downloading")
+    check(reading_app:_chapter_saved(reading_server, { id = 2 }),
+        "an explicitly saved complete chapter is labeled Saved")
+    saved_manifest.offline_saved = false
+    marked_before_fetch = nil
+    Persist.write = function() return nil, "disk full" end
+    reading_app:_save_chapter(reading_server, "/unused", saved_manifest)
+    Persist.write = original_write
+    check(not marked_before_fetch and saved_manifest.offline_saved == false,
+        "a failed marker write stops the offline download")
+
+    -- A long reading session must be current in the on-disk cache index
+    -- before closing the reader can evict old automatic chapters.
+    local original_time = os.time
+    local close_manifest = { pages = { { url = "page" } }, offline_saved = false, last_access_at = 1 }
+    local persisted_access
+    os.time = function() return 100 end
+    Persist.write = function(path, value)
+        if path == "/cache/pages/1/2/manifest.lua" then
+            persisted_access = value.last_access_at
+        end
+        return true
+    end
+    reading_app.storage.prune_cache = function()
+        same(persisted_access, 100, "reader close persists recent use before pruning")
+    end
+    reading_app:_show_reader(reading_server, session, close_manifest, "/cache/pages/1/2", { id = 1 }, {})
+    dialog.on_close()
+    Persist.write = original_write
+    os.time = original_time
 end

@@ -1466,6 +1466,10 @@ check(not library_page.mangas[1].last_read_finished, "in-progress chapter is not
 -- Leaving the reader and leaving Kosu
 dofile("tests/exit.lua")(check, same)
 
+-- Automatic cache eviction keeps explicit offline saves.
+dofile("tests/cache.lua")(check, same)
+dofile("tests/storage_cache.lua")(check, same)
+
 -- Reader overlay bar. Geometry only; the widgets need KOReader.
 dofile("tests/reader_bar.lua")(check, same)
 
