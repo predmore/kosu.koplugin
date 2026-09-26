@@ -99,6 +99,9 @@ The client speaks GraphQL at `POST <base>/api/graphql`. `base` is the scheme, ho
 | Probe | `aboutServer` |
 | UI login | mutation `login` → `accessToken` + `refreshToken`; later `refreshToken` |
 | Library | `mangas(condition: { inLibrary: true })` and `categories` |
+| Browse sources | `sources` and paged `fetchSourceManga` (Popular, Latest, Search) |
+| Follow titles | `updateManga` with `inLibrary: true`, then `updateMangaCategories` |
+| Create category | `createCategory` |
 | Chapter list | `chapters(condition: { mangaId })`; `fetchChapters` when the list is empty |
 | Page list | mutation `fetchChapterPages` |
 | Progress | mutation `updateChapters` with `lastPageRead` and `isRead` |
@@ -137,6 +140,8 @@ Page filenames are 0-based, same as `lastPageRead`. The manifest remembers each 
 
 The selected category is remembered separately for each server. Sort, the unread-only filter, reader direction, chapter order, and server selection are also restored when Kosu is opened again.
 
+Use **Browse sources** on the library toolbar to see the server's installed sources. Open a source for Popular titles, Latest where supported, or a title search. Results load a page at a time. Open a title, choose **Follow in category**, then select an existing category, Uncategorized, or create a new category. You can add a followed title to another category without removing its other categories; **Remove from all categories** clears its category memberships. The library refreshes when you return to it. Source browsing and following require a connection to the server.
+
 Automatically downloaded pages and covers share a 256 MB cache budget. Kosu checks the cache when it starts, after reading a chapter, and after downloading covers. When the budget is exceeded, it removes chapters that were opened least recently and the oldest downloaded covers first. Chapters explicitly saved for offline use, and covers for those titles, are protected and do not count toward the budget. Existing chapter caches from versions without an offline marker are also kept, because Kosu cannot tell whether they were saved explicitly. The manual delete action still removes all downloaded pages and covers.
 
 Progress conflicts use timestamps. The newer side wins. A local page that has not been pushed is kept when the server clock is not strictly later, and that page is uploaded the next time the server is reachable (opening the library or Continue, closing a chapter, or Sync progress). Once either side has marked a chapter read, paging backward does not clear that flag. The page on screen is recorded as soon as it is shown, including while offline, so Continue opens that page rather than the start of the chapter.
@@ -155,7 +160,7 @@ The menu and pager need a device or a KOReader checkout. They are not exercised 
 
 ## Not in this scaffold
 
-- Browsing Suwayomi sources and extensions (the library is the shelf).
+- Installing and managing Suwayomi extensions (browse uses sources already installed on the server).
 - Packing a finished chapter and opening it with `ReaderUI`. The `cache/kosu/native/<server>/<chapter>/` path and the `onPageUpdate` hook are the seam. ReaderUI still cannot show a chapter whose files are arriving mid-read, so the streaming pager stays the reader.
 - WebSocket subscriptions for library updates.
 

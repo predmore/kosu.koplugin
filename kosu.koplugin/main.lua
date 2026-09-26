@@ -65,6 +65,12 @@ function Kosu:_menu_kind(menu)
     if app._servers_menu == menu then
         return "servers"
     end
+    if app._sources_menu == menu then
+        return "sources"
+    end
+    if app._source_menu == menu then
+        return "source"
+    end
     return "other"
 end
 
@@ -81,6 +87,11 @@ function Kosu:_clear_menu_ref(kind, menu)
         app._precache_menu = nil
     elseif kind == "servers" and app._servers_menu == menu then
         app._servers_menu = nil
+    elseif kind == "sources" and app._sources_menu == menu then
+        app._sources_menu = nil
+    elseif kind == "source" and app._source_menu == menu then
+        app._source_menu = nil
+        app._source_browse = nil
     end
 end
 

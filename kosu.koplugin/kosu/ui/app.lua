@@ -720,6 +720,7 @@ function App:_library_covered()
         chapters = self._chapters_menu ~= nil,
         precache = self._precache_menu ~= nil,
         servers = self._servers_menu ~= nil,
+        sources = self._sources_menu ~= nil or self._source_menu ~= nil,
     })
 end
 
@@ -1321,6 +1322,9 @@ function App:_library_toolbar(view, state)
     local refresh = self:_toolbar_button(_("Refresh library"), function()
         self:_refresh_library()
     end)
+    local browse = self:_toolbar_button(_("Browse sources"), function()
+        self:open_sources()
+    end)
     local sync = self:_toolbar_button(_("Sync progress"), function()
         self:sync_progress()
     end)
@@ -1330,13 +1334,15 @@ function App:_library_toolbar(view, state)
     local settings = self:_toolbar_button(_("Settings"), function()
         self:_open_reader_settings()
     end)
-    local actions = { sync, servers, settings }
+    local browse_actions = { browse, sync }
+    local account_actions = { servers, settings }
     local continue = self:_continue_target()
     if not continue then
         return {
             { sort, unread },
             { category, refresh },
-            actions,
+            browse_actions,
+            account_actions,
         }
     end
     local page = (continue.index or 0) + 1
@@ -1352,8 +1358,399 @@ function App:_library_toolbar(view, state)
             sort,
         },
         { unread, category, refresh },
-        actions,
+        browse_actions,
+        account_actions,
     }
+end
+
+function App:_browse_context()
+    local server = Settings.active(self.settings)
+    return {
+        server_id = server and server.id,
+        library_menu = self._library and self._library.menu,
+        sources_menu = self._sources_menu,
+        source_menu = self._source_menu,
+        request_id = self._source_request_id,
+    }
+end
+
+function App:_browse_context_current(context)
+    local server = Settings.active(self.settings)
+    return context and server and server.id == context.server_id
+        and self._library and context.library_menu ~= nil
+        and self._library.menu == context.library_menu
+        and self._sources_menu == context.sources_menu
+        and self._source_menu == context.source_menu
+        and self._source_request_id == context.request_id
+end
+
+function App:open_sources()
+    self._sources_request_id = (self._sources_request_id or 0) + 1
+    local request_id = self._sources_request_id
+    local context = self:_browse_context()
+    local function current()
+        return self._sources_request_id == request_id
+            and self:_browse_context_current(context)
+    end
+    local function run()
+        if not current() then
+            return
+        end
+        if not self:_online(run) then
+            return
+        end
+        if not current() then
+            return
+        end
+        local client, client_err = self:_client()
+        if not client then
+            Dialogs.error(client_err)
+            return
+        end
+        local sources, err, detail = Dialogs.busy(_("Loading sources…"), function()
+            return client:sources()
+        end)
+        if not current() then
+            return
+        end
+        if not sources then
+            Dialogs.error(err, detail)
+            return
+        end
+        local items = {}
+        for i = 1, #sources do
+            local source = sources[i]
+            items[#items + 1] = {
+                text = source.name,
+                mandatory = source.lang,
+                callback = function()
+                    self:_browse_source(source, "POPULAR")
+                end,
+            }
+        end
+        if #items == 0 then
+            items[1] = {
+                text = _("No sources are installed on this server."),
+                callback = function() end,
+            }
+        end
+        if self._sources_menu and self._sources_menu.switchItemTable then
+            self._sources_menu = self:_replace_menu(self._sources_menu, _("Sources"), items)
+        else
+            self._sources_menu = self:_menu(_("Sources"), items)
+        end
+    end
+    run()
+end
+
+function App:_browse_source(source, kind, query)
+    self._source_request_id = (self._source_request_id or 0) + 1
+    -- Keep the visible page usable if this new mode fails or Wi-Fi is cancelled.
+    local previous = self._source_browse
+    if previous then
+        previous.request_id = self._source_request_id
+        previous.context = self:_browse_context()
+    end
+    local state = {
+        source = source,
+        kind = kind,
+        query = query,
+        page = 0,
+        mangas = {},
+        has_next = true,
+        menu = self._source_menu,
+        request_id = self._source_request_id,
+        context = self:_browse_context(),
+    }
+    self:_fetch_source_page(state, true)
+end
+
+function App:_source_more()
+    local state = self._source_browse
+    if state and state.has_next then
+        self:_fetch_source_page(state, false)
+    end
+end
+
+function App:_fetch_source_page(state, first)
+    local request_id = state.request_id
+    local context = state.context
+    local function current()
+        return self._source_request_id == request_id
+            and self:_browse_context_current(context)
+            and (first or self._source_browse == state)
+    end
+    if not current() then
+        return
+    end
+    local function run()
+        if not current() then
+            return
+        end
+        if not self:_online(run) then
+            return
+        end
+        if not current() then
+            return
+        end
+        local client, client_err = self:_client()
+        if not client then
+            Dialogs.error(client_err)
+            return
+        end
+        local result, err, detail = Dialogs.busy(_("Loading manga…"), function()
+            return client:source_manga(state.source.id, state.page + 1, state.kind, state.query)
+        end)
+        if not current() then
+            return
+        end
+        if not result then
+            Dialogs.error(err, detail)
+            return
+        end
+        if first then
+            self._source_browse = state
+        end
+        state.page = state.page + 1
+        local seen = {}
+        for i = 1, #state.mangas do
+            seen[tostring(state.mangas[i].id)] = true
+        end
+        for i = 1, #result.mangas do
+            local manga = result.mangas[i]
+            if not seen[tostring(manga.id)] then
+                state.mangas[#state.mangas + 1] = manga
+                seen[tostring(manga.id)] = true
+            end
+        end
+        state.has_next = result.has_next
+        self:_render_source()
+        state.context = self:_browse_context()
+    end
+    run()
+end
+
+function App:_render_source()
+    local state = self._source_browse
+    if not state then
+        return
+    end
+    local items = {
+        {
+            text = _("Popular"),
+            mandatory = state.kind == "POPULAR" and _("Selected") or nil,
+            callback = function() self:_browse_source(state.source, "POPULAR") end,
+        },
+    }
+    if state.source.supports_latest then
+        items[#items + 1] = {
+            text = _("Latest"),
+            mandatory = state.kind == "LATEST" and _("Selected") or nil,
+            callback = function() self:_browse_source(state.source, "LATEST") end,
+        }
+    end
+    items[#items + 1] = {
+        text = state.kind == "SEARCH" and Dialogs.template(_("Search: %1"), state.query) or _("Search"),
+        callback = function()
+            self:_login_field(_("Search this source"), state.query or "", false, function(entered)
+                entered = entered:match("^%s*(.-)%s*$")
+                if entered ~= "" then
+                    self:_browse_source(state.source, "SEARCH", entered)
+                end
+            end)
+        end,
+    }
+    for i = 1, #state.mangas do
+        local manga = state.mangas[i]
+        items[#items + 1] = {
+            text = manga.title,
+            mandatory = manga.in_library and _("Following") or nil,
+            callback = function() self:_source_manga_actions(manga) end,
+        }
+    end
+    if #state.mangas == 0 then
+        items[#items + 1] = {
+            text = _("No manga found."),
+            callback = function() end,
+        }
+    end
+    if state.has_next then
+        items[#items + 1] = {
+            text = _("More manga"),
+            callback = function() self:_source_more() end,
+        }
+    end
+    local title = state.source.name
+    if state.menu and state.menu.switchItemTable then
+        local page = state.menu.page
+        state.menu = self:_replace_menu(state.menu, title, items)
+        if page and page > 1 and state.menu.updateItems then
+            state.menu.page = math.min(page, state.menu.page_num or page)
+            state.menu:updateItems()
+        end
+    else
+        state.menu = self:_menu(title, items)
+    end
+    self._source_menu = state.menu
+end
+
+function App:_source_manga_actions(manga)
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local UIManager = require("ui/uimanager")
+    local dialog
+    local function row(text, callback)
+        return {{
+            text = text,
+            callback = function()
+                UIManager:close(dialog)
+                callback()
+            end,
+        }}
+    end
+    dialog = ButtonDialog:new{
+        title = manga.title,
+        buttons = {
+            row(manga.in_library and _("Add to category") or _("Follow in category"), function()
+                self:_pick_follow_category(manga)
+            end),
+            row(_("Open chapters"), function()
+                self:open_manga(manga)
+            end),
+        },
+    }
+    UIManager:show(dialog)
+end
+
+function App:_pick_follow_category(manga)
+    local context = self:_browse_context()
+    local function run()
+        if not self:_browse_context_current(context) then
+            return
+        end
+        if not self:_online(run) then
+            return
+        end
+        if not self:_browse_context_current(context) then
+            return
+        end
+        local client, client_err = self:_client()
+        if not client then
+            Dialogs.error(client_err)
+            return
+        end
+        local categories, err, detail = Dialogs.busy(_("Loading categories…"), function()
+            return client:categories()
+        end)
+        if not self:_browse_context_current(context) then
+            return
+        end
+        if not categories then
+            Dialogs.error(err, detail)
+            return
+        end
+        local ButtonDialog = require("ui/widget/buttondialog")
+        local UIManager = require("ui/uimanager")
+        local dialog
+        local function row(label, callback)
+            return {{
+                text = label,
+                callback = function()
+                    UIManager:close(dialog)
+                    callback()
+                end,
+            }}
+        end
+        local clear_label = manga.in_library and _("Remove from all categories") or _("Uncategorized")
+        local buttons = { row(clear_label, function()
+            self:_follow_in_category(manga, nil)
+        end) }
+        for i = 1, #categories do
+            local category = categories[i]
+            if category.id ~= 0 then
+                buttons[#buttons + 1] = row(category.name, function()
+                    self:_follow_in_category(manga, category.id)
+                end)
+            end
+        end
+        buttons[#buttons + 1] = row(_("Create category…"), function()
+            self:_login_field(_("New category name"), "", false, function(name)
+                if not self:_browse_context_current(context) then
+                    return
+                end
+                name = name:match("^%s*(.-)%s*$")
+                if name == "" then
+                    Dialogs.message(_("Enter a category name."))
+                    return
+                end
+                local created, create_err, create_detail = Dialogs.busy(_("Creating category…"), function()
+                    return client:create_category(name)
+                end)
+                if not created then
+                    Dialogs.error(create_err, create_detail)
+                    return
+                end
+                self:_follow_in_category(manga, created.id)
+            end)
+        end)
+        dialog = ButtonDialog:new{ title = _("Choose category"), buttons = buttons }
+        UIManager:show(dialog)
+    end
+    run()
+end
+
+function App:_follow_in_category(manga, category_id)
+    local context = self:_browse_context()
+    local function run()
+        if not self:_browse_context_current(context) then
+            return
+        end
+        if not self:_online(run) then
+            return
+        end
+        if not self:_browse_context_current(context) then
+            return
+        end
+        local client, client_err = self:_client()
+        if not client then
+            Dialogs.error(client_err)
+            return
+        end
+        local newly_followed = false
+        local updated, err, detail = Dialogs.busy(_("Saving subscription…"), function()
+            if not manga.in_library then
+                local followed, follow_err, follow_detail = client:follow_manga(manga.id)
+                if not followed then
+                    return nil, follow_err, follow_detail
+                end
+                manga.in_library = true
+                newly_followed = true
+            end
+            return client:set_manga_category(manga.id, category_id)
+        end)
+        if not self:_browse_context_current(context) then
+            return
+        end
+        if not updated then
+            if newly_followed then
+                if self._source_browse then
+                    self:_render_source()
+                end
+                self:_refresh_library()
+                Dialogs.message(_("Followed, but the category could not be saved. Choose a category to try again."))
+            else
+                Dialogs.error(err, detail)
+            end
+            return
+        end
+        manga.in_library = true
+        manga.category_ids = updated.category_ids
+        if self._source_browse then
+            self:_render_source()
+        end
+        self:_refresh_library()
+        Dialogs.message(_("Subscription saved in the library."))
+    end
+    run()
 end
 
 function App:_render_library(opts)

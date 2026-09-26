@@ -58,6 +58,64 @@ query KosuLibrary($first: Int!, $offset: Int!) {
 }
 ]]
 
+Queries.sources = [[
+query KosuSources($first: Int!, $offset: Int!) {
+  sources(first: $first, offset: $offset) {
+    nodes { id displayName lang supportsLatest }
+    pageInfo { hasNextPage }
+  }
+}
+]]
+
+Queries.source_manga = [[
+mutation KosuSourceManga($source: LongString!, $page: Int!, $type: FetchSourceMangaType!, $query: String) {
+  fetchSourceManga(input: { source: $source, page: $page, type: $type, query: $query }) {
+    mangas { id title author status inLibrary categories { nodes { id } } }
+    hasNextPage
+  }
+}
+]]
+
+Queries.categories = [[
+query KosuCategories {
+  categories(order: [{ by: ORDER, byType: ASC }]) {
+    nodes { id name order default }
+  }
+}
+]]
+
+Queries.follow_manga = [[
+mutation KosuFollowManga($id: Int!) {
+  updateManga(input: { id: $id, patch: { inLibrary: true } }) {
+    manga { id title inLibrary categories { nodes { id } } }
+  }
+}
+]]
+
+Queries.add_manga_category = [[
+mutation KosuAddMangaCategory($id: Int!, $categoryId: Int!) {
+  updateMangaCategories(input: { id: $id, patch: { addToCategories: [$categoryId] } }) {
+    manga { id title inLibrary categories { nodes { id } } }
+  }
+}
+]]
+
+Queries.clear_manga_categories = [[
+mutation KosuClearMangaCategories($id: Int!) {
+  updateMangaCategories(input: { id: $id, patch: { clearCategories: true } }) {
+    manga { id title inLibrary categories { nodes { id } } }
+  }
+}
+]]
+
+Queries.create_category = [[
+mutation KosuCreateCategory($name: String!) {
+  createCategory(input: { name: $name }) {
+    category { id name order default }
+  }
+}
+]]
+
 Queries.chapters = [[
 query KosuChapters($mangaId: Int!) {
   manga(id: $mangaId) {

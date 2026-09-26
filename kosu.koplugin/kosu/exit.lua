@@ -93,6 +93,7 @@ function Exit.shelf_is_covered(front)
         or front.chapters == true
         or front.precache == true
         or front.servers == true
+        or front.sources == true
 end
 
 -- Resume only the walk for this server, and only when it has not finished.

@@ -1482,6 +1482,9 @@ dofile("tests/http.lua")(check, same)
 -- Category picker persistence with a small stand-in for KOReader widgets.
 dofile("tests/app_settings.lua")(check, same)
 
+-- Source browsing and category assignment.
+dofile("tests/source_browse.lua")(check, same)
+
 if failures == 0 then
     print("ok")
 else

@@ -80,6 +80,7 @@ local function map_manga(node)
     return {
         id = node.id,
         title = node.title or "",
+        in_library = node.inLibrary and true or false,
         author = node.author or "",
         status = node.status or "",
         unread = tonumber(node.unreadCount) or 0,
@@ -94,6 +95,20 @@ local function map_manga(node)
         first_unread_name = first_unread and (first_unread.name or "") or nil,
         first_unread_number = first_unread and tonumber(first_unread.chapterNumber) or nil,
     }
+end
+
+local function map_categories(nodes)
+    local categories = {}
+    for i = 1, #(nodes or {}) do
+        local node = nodes[i]
+        categories[#categories + 1] = {
+            id = node.id,
+            name = node.name or "",
+            order = tonumber(node.order) or 0,
+            default = node.default and true or false,
+        }
+    end
+    return categories
 end
 
 function Client.new(server, transport, opts)
@@ -423,17 +438,8 @@ function Client:library(offset)
     if not data then
         return nil, err, detail
     end
-    local categories = {}
     local category_nodes = data.categories and data.categories.nodes or {}
-    for i = 1, #category_nodes do
-        local node = category_nodes[i]
-        categories[#categories + 1] = {
-            id = node.id,
-            name = node.name or "",
-            order = tonumber(node.order) or 0,
-            default = node.default and true or false,
-        }
-    end
+    local categories = map_categories(category_nodes)
     local mangas = {}
     local manga_nodes = data.mangas and data.mangas.nodes or {}
     for i = 1, #manga_nodes do
@@ -449,6 +455,120 @@ function Client:library(offset)
         has_next = page_info.hasNextPage and true or false,
         total = tonumber(data.mangas and data.mangas.totalCount) or #mangas,
         offset = offset,
+    }
+end
+
+function Client:sources()
+    local sources = {}
+    local seen = {}
+    local offset = 0
+    local complete = false
+    for _ = 1, 100 do
+        local data, err, detail = self:graphql(Queries.sources, {
+            first = Client.PAGE_SIZE,
+            offset = offset,
+        })
+        if not data or not data.sources then
+            return nil, err or "graphql", detail
+        end
+        local nodes = data.sources.nodes or {}
+        for i = 1, #nodes do
+            local node = nodes[i]
+            local id = node.id and tostring(node.id)
+            if id and not seen[id] then
+                sources[#sources + 1] = {
+                    id = id,
+                    name = node.displayName or node.name or "",
+                    lang = node.lang or "",
+                    supports_latest = node.supportsLatest and true or false,
+                }
+                seen[id] = true
+            end
+        end
+        if not (data.sources.pageInfo and data.sources.pageInfo.hasNextPage) then
+            complete = true
+            break
+        end
+        if #nodes == 0 then
+            return nil, "graphql", "Source list did not advance."
+        end
+        offset = offset + #nodes
+    end
+    if not complete then
+        return nil, "graphql", "Source list exceeded the page limit."
+    end
+    table.sort(sources, function(a, b)
+        local left, right = a.name:lower(), b.name:lower()
+        if left == right then
+            return a.id < b.id
+        end
+        return left < right
+    end)
+    return sources
+end
+
+function Client:source_manga(source_id, page, kind, query)
+    local data, err, detail = self:graphql(Queries.source_manga, {
+        source = tostring(source_id),
+        page = page,
+        type = kind,
+        query = query,
+    })
+    local payload = data and data.fetchSourceManga
+    if not payload then
+        return nil, err or "graphql", detail
+    end
+    local mangas = {}
+    for i = 1, #(payload.mangas or {}) do
+        local manga = map_manga(payload.mangas[i])
+        if manga then
+            mangas[#mangas + 1] = manga
+        end
+    end
+    return { mangas = mangas, has_next = payload.hasNextPage and true or false }
+end
+
+function Client:categories()
+    local data, err, detail = self:graphql(Queries.categories)
+    if not data or not data.categories then
+        return nil, err or "graphql", detail
+    end
+    return map_categories(data.categories.nodes)
+end
+
+function Client:follow_manga(id)
+    local data, err, detail = self:graphql(Queries.follow_manga, { id = id })
+    local node = data and data.updateManga and data.updateManga.manga
+    if not node then
+        return nil, err or "graphql", detail
+    end
+    return map_manga(node)
+end
+
+function Client:set_manga_category(id, category_id)
+    if category_id == 0 then
+        category_id = nil
+    end
+    local query = category_id and Queries.add_manga_category or Queries.clear_manga_categories
+    local data, err, detail = self:graphql(query, { id = id, categoryId = category_id })
+    local node = data and data.updateMangaCategories and data.updateMangaCategories.manga
+    if not node then
+        return nil, err or "graphql", detail
+    end
+    return map_manga(node)
+end
+
+function Client:create_category(name)
+    local data, err, detail = self:graphql(Queries.create_category, { name = name })
+    local node = data and data.createCategory and data.createCategory.category
+    if not node then
+        return nil, err or "graphql", detail
+    end
+    return {
+        id = node.id,
+        name = node.name or "",
+        order = tonumber(node.order) or 0,
+        default = node.default and true or false,
     }
 end
 
