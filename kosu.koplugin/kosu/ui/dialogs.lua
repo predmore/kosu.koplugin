@@ -12,6 +12,7 @@ local MESSAGES = {
     http = _("The server returned an unexpected response."),
     graphql = _("The server could not complete that request."),
     bad_json = _("The server sent a response Kosu could not read."),
+    source_failed = _("The manga's source site did not answer the server. Try again later."),
     invalid_url = _("Enter a full server URL, including http:// or https://."),
     bad_auth_mode = _("That login type is not supported."),
     missing_username = _("Enter a username."),
