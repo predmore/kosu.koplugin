@@ -2564,7 +2564,7 @@ function App:_chapters_for_precache(chapters)
     return copy
 end
 
-function App:_report_failure(failed)
+function App:_report_failure(failed, detail)
     if type(failed) ~= "string" or failed == "" then
         Dialogs.error("network")
         return
@@ -2573,7 +2573,7 @@ function App:_report_failure(failed)
         Dialogs.message(failed)
         return
     end
-    Dialogs.error(failed)
+    Dialogs.error(failed, detail)
 end
 
 function App:_precache_chapters(manga, chapters)
@@ -2590,7 +2590,7 @@ function App:_precache_chapters(manga, chapters)
             Dialogs.error("no_server")
             return
         end
-        local failed
+        local failed, failed_detail
         local saved = Dialogs.busy(_("Saving for offline…"), function()
             local client, err = self:_client()
             if not client then
@@ -2607,9 +2607,10 @@ function App:_precache_chapters(manga, chapters)
                 self.storage:ensure_dir(dir)
                 local manifest = self:_manifest(dir)
                 if not Library.has_manifest(manifest) then
-                    local opened, open_err = client:open_chapter(chapter.id)
+                    local opened, open_err, open_detail = client:open_chapter(chapter.id)
                     if not opened or not opened.pages or #opened.pages == 0 then
                         failed = open_err or "no_pages"
+                        failed_detail = open_detail
                         return i - 1
                     end
                     manifest = self:_write_manifest(dir, manifest, opened, manga, chapter)
@@ -2637,7 +2638,7 @@ function App:_precache_chapters(manga, chapters)
             return #chapters
         end)
         if failed then
-            self:_report_failure(failed)
+            self:_report_failure(failed, failed_detail)
             return
         end
         Dialogs.message(Dialogs.template(_("Saved %1 chapter(s) on this device."), saved or 0))

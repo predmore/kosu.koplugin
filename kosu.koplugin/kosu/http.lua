@@ -130,7 +130,8 @@ function Http.download(req)
             return nil, "network", tostring(code or "network")
         end
         logger.warn("kosu: download status", req.url, code)
-        return nil, "http", tostring(code)
+        -- The client reads WWW-Authenticate from these to spot a rejection.
+        return nil, "http", tostring(code), response_headers
     end
     logger.dbg("kosu: downloaded", req.url, code)
     return true, response_headers

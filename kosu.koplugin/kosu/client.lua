@@ -146,6 +146,23 @@ local function unauthorized_message(message)
     local lower = message:lower()
     return lower:find("unauthorized", 1, true) ~= nil
         or lower:find("unauthenticated", 1, true) ~= nil
+        or lower:find("incorrect username or password", 1, true) ~= nil
+end
+
+-- Suwayomi 2.4 sends the whole Java exception as the message:
+-- "Exception while fetching data (/login) : Incorrect username or password.\r\n\r\njava.lang...".
+-- Keep the reason, so it fits in a dialog.
+function Client.error_reason(message)
+    if type(message) ~= "string" then
+        return "graphql"
+    end
+    local reason = message:match("^[^\r\n]*")
+    reason = reason:gsub("^Exception while fetching data %b() : ", "")
+    reason = Url.trim(reason)
+    if reason == "" then
+        return "graphql"
+    end
+    return reason
 end
 
 function Client:_graphql(query, variables, opts)
@@ -175,7 +192,7 @@ function Client:_graphql(query, variables, opts)
     if status == nil then
         return nil, "network", raw
     end
-    if status == 401 or status == 403 then
+    if Auth.rejected(status, response_headers) then
         return nil, "unauthorized", tostring(status)
     end
     if status < 200 or status >= 300 then
@@ -186,7 +203,7 @@ function Client:_graphql(query, variables, opts)
         return nil, "bad_json", decode_err
     end
     if decoded.errors and decoded.errors[1] then
-        local message = decoded.errors[1].message or "graphql"
+        local message = Client.error_reason(decoded.errors[1].message)
         if unauthorized_message(message) then
             return nil, "unauthorized", message
         end
@@ -296,18 +313,23 @@ function Client:_retry_unauthorized()
     return nil, "unauthorized"
 end
 
-local function http_unauthorized(kind, detail)
-    if kind == "unauthorized" then
-        return true
-    end
-    if kind == 401 or kind == 403 then
-        return true
+-- Why a download from the Suwayomi origin failed, when the status says more
+-- than "http". `headers` are the failed response's headers, if the fetch
+-- returned them.
+local function server_failure(kind, detail, headers)
+    if kind == "unauthorized" or kind == 401 or kind == 403 then
+        return "unauthorized"
     end
     if kind == "http" then
         local code = tonumber(detail)
-        return code == 401 or code == 403
+        if Auth.rejected(code, headers) then
+            return "unauthorized"
+        end
+        -- Suwayomi 2.4 answers 424 when the manga's source site fails.
+        if code == 424 then
+            return "source_failed"
+        end
     end
-    return false
 end
 
 -- Refresh a ui_login token before the GET, then retry one dead session.
@@ -318,19 +340,24 @@ function Client:download(url, fetch)
     if not ready then
         return nil, ready_err, ready_detail
     end
+    local own_origin = Url.same_origin(self.server.base_url, url)
     local function attempt()
         local headers = Images.headers_for(
             self.server.base_url,
             url,
             Auth.request_headers(self.server)
         )
-        return fetch(headers)
+        local ok, info, detail, response_headers = fetch(headers)
+        local failure = (not ok) and own_origin and server_failure(info, detail, response_headers)
+        if failure then
+            return nil, failure, detail
+        end
+        return ok, info, detail
     end
     local ok, info, detail = attempt()
     local mode = self.server.auth_mode
     local can_retry = (not ok)
-        and http_unauthorized(info, detail)
-        and Url.same_origin(self.server.base_url, url)
+        and info == "unauthorized"
         and (mode == "ui_login" or mode == "simple_login")
     if can_retry then
         local recovered = self:_retry_unauthorized()
@@ -394,8 +421,11 @@ function Client:simple_login(username, password)
     if status == nil then
         return nil, "network", raw
     end
+    -- Success is a redirect away from the form. A wrong password renders the
+    -- form again with 200, and still sets a cookie for an anonymous session.
     local cookie = Auth.cookie_from_headers(headers)
-    if cookie and (status == 303 or status == 302 or status == 301 or status == 200) then
+    local redirected = status == 301 or status == 302 or status == 303 or status == 307
+    if cookie and redirected then
         self.server.username = username or ""
         self.server.password = password or ""
         self.server.cookie = cookie

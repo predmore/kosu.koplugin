@@ -112,11 +112,13 @@ The client speaks GraphQL at `POST <base>/api/graphql`. `base` is the scheme, ho
 Auth modes match `server.authMode`:
 
 - **none** — no credential header.
-- **basic_auth** — `Authorization: Basic` on every request to the server.
+- **basic_auth** — `Authorization: Basic` on every request to the server. Suwayomi 2.4 answers a refused credential under `/api/` with `404` instead of `401`, because the API's unmatched-route hook overwrites the status. The `WWW-Authenticate` header is still sent, so Kosu treats any response that carries it as rejected credentials.
 - **ui_login** — JWT from `login` / `refreshToken`. Access tokens are short (the server default is about five minutes). Kosu refreshes them a minute early and once more after a 401. The refresh call is sent without the expired bearer, because the login mutation refuses a request that is already authenticated.
-- **simple_login** — `POST /login.html` with form fields `user` and `pass`, and `redirect` disabled so the `303` can be read. The session cookie (Jetty's `JSESSIONID`) is kept and sent back. The server stores that session in memory for about 30 minutes, and drops it on restart, so Kosu logs in again on each connection.
+- **simple_login** — `POST /login.html` with form fields `user` and `pass`, and `redirect` disabled so the `303` can be read. Only a redirect counts as a login: a wrong password renders the form again with `200` and still sets a cookie for an anonymous session. The session cookie (Jetty's `JSESSIONID`) is kept and sent back. The server stores that session in memory for about 30 minutes, and drops it on restart, so Kosu logs in again on each connection.
 
 Page URLs from `fetchChapterPages` are either server-relative (`/api/v1/manga/.../page/0`) or an upstream CDN URL. Relative URLs are joined to `base`. The `updateProgress` query flag is stripped before a download: Suwayomi treats it as "mark this page read", which would advance progress while prefetching. Credentials are attached only when the image host is the Suwayomi origin, so a bearer token is not sent to a CDN.
+
+Suwayomi 2.4 answers `424 Failed Dependency` when a page or cover cannot be fetched from the manga's source site, and puts the Java exception and stack trace in GraphQL error messages. Kosu shows a source failure for the `424`, and only the first line of a GraphQL error (for example "Refresh the chapter list.").
 
 ## Reading and cache
 

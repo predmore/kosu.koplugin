@@ -130,6 +130,17 @@ function Auth.header(headers, name)
     end
 end
 
+-- Suwayomi 2.4 answers a refused credential under /api/ with 404: the API's
+-- unmatched-route hook overwrites the 401. The `WWW-Authenticate` challenge
+-- survives, so a challenge on any status is a rejection.
+function Auth.rejected(status, headers)
+    local code = tonumber(status)
+    if code == 401 or code == 403 then
+        return true
+    end
+    return Auth.header(headers, "www-authenticate") ~= nil
+end
+
 function Auth.cookie_pair(value)
     if type(value) ~= "string" then
         return nil

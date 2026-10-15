@@ -1000,6 +1000,99 @@ check(page_ok, "a page download succeeds after simple_login")
 same(simple_download_calls, 2, "the page download is retried once")
 same(simple_login_calls, 2, "the dead download session logs in once more")
 
+do
+    -- Suwayomi 2.4 rejects Basic credentials under /api/ with 404 and keeps the
+    -- WWW-Authenticate challenge.
+    local challenge = { ["www-authenticate"] = "Basic" }
+    check(Auth.rejected(401, {}), "401 is a rejection")
+    check(Auth.rejected(404, challenge), "a challenged 404 is a rejection")
+    check(not Auth.rejected(404, {}), "a plain 404 is not a rejection")
+    check(not Auth.rejected(200, nil), "200 without headers is not a rejection")
+
+    local basic_server = {
+        base_url = "http://192.168.1.20:4567",
+        auth_mode = "basic_auth",
+        username = "reader",
+        password = "wrong",
+    }
+    local basic_client = Client.new(basic_server, function()
+        return 404, "Not Found", challenge
+    end)
+    local _, basic_err = basic_client:about()
+    same(basic_err, "unauthorized", "a challenged 404 reports rejected credentials")
+    local _, missing_err, missing_detail = Client.new(basic_server, function()
+        return 404, "Not Found", {}
+    end):about()
+    same(missing_err, "http", "a plain 404 stays an http error")
+    same(missing_detail, "404", "the plain 404 keeps its status")
+
+    local _, basic_dl_err = basic_client:download(
+        "http://192.168.1.20:4567/api/v1/manga/4/thumbnail",
+        function()
+            return nil, "http", "404", challenge
+        end
+    )
+    same(basic_dl_err, "unauthorized", "a challenged 404 download reports rejected credentials")
+    local _, source_err = basic_client:download(
+        "http://192.168.1.20:4567/api/v1/manga/4/chapter/1/page/0",
+        function()
+            return nil, "http", "424", {}
+        end
+    )
+    same(source_err, "source_failed", "a 424 page is a source failure")
+    local _, cdn_err, cdn_detail = basic_client:download(
+        "https://cdn.example/p2.jpg",
+        function()
+            return nil, "http", "401", challenge
+        end
+    )
+    same(cdn_err, "http", "a CDN rejection is not a dead server login")
+    same(cdn_detail, "401", "the CDN status is kept")
+
+    -- Suwayomi 2.4 puts the Java stack trace in the GraphQL message.
+    local trace = "Exception while fetching data (/fetchChapterPages) : Refresh the chapter list.\r\n\r\n"
+        .. "java.lang.IllegalStateException: Refresh the chapter list.\n\tat suwayomi.Chapter(Chapter.kt:1)\n"
+    same(Client.error_reason(trace), "Refresh the chapter list.", "the stack trace is dropped from a GraphQL error")
+    same(Client.error_reason("Plain reason"), "Plain reason", "a short GraphQL error is kept")
+    same(Client.error_reason(nil), "graphql", "a missing GraphQL message falls back")
+    local _, trace_err, trace_detail = Client.new(basic_server, function()
+        return 200, Json.encode({ errors = { { message = trace } } }), {}
+    end):open_chapter(98)
+    same(trace_err, "graphql", "a source error stays a GraphQL error")
+    same(trace_detail, "Refresh the chapter list.", "the GraphQL error detail is the reason")
+
+    local ui_wrong = {
+        base_url = "http://192.168.1.20:4567",
+        auth_mode = "ui_login",
+        username = "reader",
+        password = "wrong",
+    }
+    local _, login_err = Client.new(ui_wrong, function()
+        return 200, Json.encode({
+            errors = { { message = "Exception while fetching data (/login) : Incorrect username or password.\r\n\r\njava.lang.Exception: Incorrect username or password.\n\tat x" } },
+        }), {}
+    end):connect()
+    same(login_err, "unauthorized", "a refused ui_login reports rejected credentials")
+
+    -- A wrong simple_login password renders the form again with 200 and an
+    -- anonymous session cookie.
+    local simple_wrong = {
+        base_url = "http://192.168.1.20:4567",
+        auth_mode = "simple_login",
+        username = "reader",
+        password = "wrong",
+    }
+    local _, simple_err, simple_detail = Client.new(simple_wrong, function(req)
+        if req.url:find("login.html", 1, true) then
+            return 200, "<html>", { ["Set-Cookie"] = "JSESSIONID=anon; Path=/; HttpOnly" }
+        end
+        return 500, "", {}
+    end):connect()
+    same(simple_err, "simple_login_failed", "a 200 login page is not a session")
+    same(simple_detail, "200", "the refused login keeps its status")
+    check(simple_wrong.cookie == nil, "the anonymous cookie is not stored")
+end
+
 -- Shelf sort, unread filter, covers, continue page, offline open, pre-cache.
 local shelf_mangas = {
     { id = 1, title = "Beta", unread = 0 },
