@@ -1566,6 +1566,9 @@ dofile("tests/storage_cache.lua")(check, same)
 -- Reader overlay bar. Geometry only; the widgets need KOReader.
 dofile("tests/reader_bar.lua")(check, same)
 
+-- Page and cover ImageWidgets must skip KOReader's 8 MiB icon cache.
+dofile("tests/image_widget.lua")(check)
+
 -- Plugin directory layout used by KOReader, Storefront, and the App Store
 dofile("tests/layout.lua")(check, same)
 
