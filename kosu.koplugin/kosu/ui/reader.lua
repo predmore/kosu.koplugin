@@ -301,9 +301,12 @@ function Reader:paint()
             local angle = Images.rotation_angle(page_w, page_h, width, image_h)
             if angle == 0 then
                 self:_free_page_bitmap()
-                -- Preserve ImageWidget's file cache for upright pages.
+                -- ImageWidget's file cache is 8 MiB and is meant for icons.
+                -- A color page scaled to the Paper Pro screen is larger than
+                -- that, and inserting it crashes with "not enough storage".
                 return ImageWidget:new{
                     file = path,
+                    file_do_cache = false,
                     width = width,
                     height = image_h,
                 }

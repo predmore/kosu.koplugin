@@ -66,6 +66,7 @@ function ShelfRow:init()
         local ok, image = pcall(function()
             return ImageWidget:new{
                 file = self.entry.cover_file,
+                file_do_cache = false,
                 width = cover_side,
                 height = cover_side,
             }
@@ -260,8 +261,12 @@ function CoverTile:init()
     local image
     if self.entry.cover_file then
         local ok, widget = pcall(function()
+            -- scale_factor 0 keeps the cover's aspect ratio, so ImageWidget
+            -- decodes the file at its native size before fitting the tile.
+            -- That bitmap must not go into the 8 MiB icon cache.
             return ImageWidget:new{
                 file = self.entry.cover_file,
+                file_do_cache = false,
                 width = cell_w,
                 height = image_h,
                 scale_factor = 0,
