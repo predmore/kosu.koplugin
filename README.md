@@ -55,7 +55,7 @@ That writes `dist/kosu.koplugin.zip`.
 ## Layout
 
 ```
-LICENSE                    GNU AGPL version 3, or any later version
+LICENSE                    MIT License
 install.sh                 symlink kosu.koplugin/ into KOReader's plugins
 tools/package-plugin.sh    build dist/kosu.koplugin.zip
 kosu.koplugin/
@@ -168,10 +168,8 @@ The menu and pager need a device or a KOReader checkout. They are not exercised 
 
 ## License
 
-Copyright (C) 2026 Kosu contributors
+Copyright (c) 2026 Caleb Predmore
 
-Kosu is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+Kosu is released under the MIT License. See `LICENSE` for the full text.
 
 The full text is `LICENSE` at the repository root, which is what GitHub uses for the license listing. The same file is `kosu.koplugin/LICENSE`. Storefront and the App Store copy that inner directory, so an installed copy still includes the license.
