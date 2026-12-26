@@ -5,6 +5,9 @@ KOReader's document reader fixes the page count when a file opens, so a chapter
 that is still downloading cannot grow inside ReaderUI. This pager owns the page
 list: it asks for one image at a time, caches the file, and draws it with
 ImageWidget (the same renderer the rest of KOReader uses for covers and pictures).
+The current page is decoded once, at screen size, and that bitmap is freed
+before the next page is decoded. Prefetch only stores files; it does not keep
+decoded pages in memory.
 
 Manga defaults to right-to-left. The left side of the screen moves forward.
 Left-to-right comics use the opposite sides, matching KOReader books.
@@ -124,6 +127,11 @@ function Reader:init()
 end
 
 function Reader:_free_body()
+    -- ImageWidget must be freed when it is replaced. Container free walks
+    -- children, and an explicit free covers a tree that never reached paint.
+    if self.image_widget and self.image_widget.free then
+        self.image_widget:free()
+    end
     local body = self[1]
     if body and body.free then
         body:free()
@@ -276,6 +284,41 @@ function Reader:_overlay_bar(width, layout)
     return VerticalGroup:new(body)
 end
 
+function Reader:_page_widget(path, width, image_h)
+    local page_w, page_h = Images.dimensions_for_file(path)
+    local angle = Images.rotation_angle(page_w, page_h, width, image_h)
+    local decode_w, decode_h = width, image_h
+    if angle ~= 0 then
+        decode_w, decode_h = image_h, width
+    end
+    if not self._page_bitmap then
+        -- Decode at screen size (swapped when the page will rotate). The
+        -- reader owns this bitmap and frees it on the next page. ImageWidget
+        -- must not take a file here: its 8 MiB icon cache cannot hold a color
+        -- page, and a file decode would happen later in paintTo, outside this
+        -- protected call.
+        local bitmap = RenderImage:renderImageFile(path, false, decode_w, decode_h)
+        if not bitmap then
+            error("Could not decode page image")
+        end
+        self._page_bitmap = bitmap
+        self._page_bitmap_path = path
+        self._page_bitmap_width = width
+        self._page_bitmap_height = image_h
+    end
+    local widget = ImageWidget:new{
+        image = self._page_bitmap,
+        image_disposable = false,
+        width = width,
+        height = image_h,
+        rotation_angle = angle,
+    }
+    -- Rotate and scale now. A failure here used to surface on the next
+    -- repaint and close the chapter.
+    widget:getSize()
+    return widget
+end
+
 function Reader:paint()
     local width = self.dimen.w
     local height = self.dimen.h
@@ -296,40 +339,10 @@ function Reader:paint()
     local page_widget
     local image_ok = false
     if path then
+        local widget
         local ok, image = pcall(function()
-            local page_w, page_h = Images.dimensions_for_file(path)
-            local angle = Images.rotation_angle(page_w, page_h, width, image_h)
-            if angle == 0 then
-                self:_free_page_bitmap()
-                -- ImageWidget's file cache is 8 MiB and is meant for icons.
-                -- A color page scaled to the Paper Pro screen is larger than
-                -- that, and inserting it crashes with "not enough storage".
-                return ImageWidget:new{
-                    file = path,
-                    file_do_cache = false,
-                    width = width,
-                    height = image_h,
-                }
-            end
-            if not self._page_bitmap then
-                -- Decode at the swapped screen size, then rotate that bounded
-                -- bitmap. Keep it while footer changes rebuild the widget.
-                local bitmap = RenderImage:renderImageFile(path, false, image_h, width)
-                if not bitmap then
-                    error("Could not decode page image")
-                end
-                self._page_bitmap = bitmap
-                self._page_bitmap_path = path
-                self._page_bitmap_width = width
-                self._page_bitmap_height = image_h
-            end
-            return ImageWidget:new{
-                image = self._page_bitmap,
-                image_disposable = false,
-                width = width,
-                height = image_h,
-                rotation_angle = 90,
-            }
+            widget = self:_page_widget(path, width, image_h)
+            return widget
         end)
         if ok then
             self.image_widget = image
@@ -337,8 +350,14 @@ function Reader:paint()
             image_ok = true
             self._page_shown = true
         else
+            if widget and widget.free then
+                widget:free()
+            end
+            self:_free_page_bitmap()
             err = _("That image could not be opened.")
         end
+    else
+        self:_free_page_bitmap()
     end
     if not image_ok then
         page_widget = TextBoxWidget:new{

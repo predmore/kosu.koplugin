@@ -1569,6 +1569,9 @@ dofile("tests/reader_bar.lua")(check, same)
 -- Page and cover ImageWidgets must skip KOReader's 8 MiB icon cache.
 dofile("tests/image_widget.lua")(check)
 
+-- Long color chapters must advance and free each decoded page.
+dofile("tests/reader_pages.lua")(check, same)
+
 -- Plugin directory layout used by KOReader, Storefront, and the App Store
 dofile("tests/layout.lua")(check, same)
 
